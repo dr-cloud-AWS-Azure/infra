@@ -13,6 +13,7 @@ locals {
   aws_region = "ap-northeast-2"
 
   # Active 리전 (한국 중부)
+  # tflint-ignore: terraform_unused_declarations
   azure_location = "koreacentral"
 
   # AWS 는 provider default_tags 로 자동으로 붙는다. Azure 리소스는 tags = local.tags 를 직접 넣는다
