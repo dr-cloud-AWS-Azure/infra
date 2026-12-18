@@ -1,0 +1,203 @@
+name: terraform (reusable)
+
+# 스택 하나를 plan 또는 apply 한다. infra.plan.yml · infra.deploy.yml 이 호출한다
+#
+# 인증: GitHub OIDC 로 AWS 역할 · Azure 관리 ID 에 로그인한다
+#   - AWS: state 가 S3 에 있으므로 모든 스택이 로그인한다
+#   - Azure: azurerm provider 를 쓰는 스택만 로그인한다 (core/aws 등 AWS 전용 스택은 Azure 장애 · 권한과 무관하게 돈다)
+#   - mode=plan  → environment `plan`  (읽기 전용 권한)
+#   - mode=apply → environment `apply` (main 브랜치만 배포 허용, 쓰기 권한)
+#   environment 마다 같은 이름의 시크릿 AWS_ROLE_ARN · AZURE_CLIENT_ID 를 둔다
+#
+# state: 모든 스택이 S3 버킷 하나를 쓴다. 스택의 backend "s3" 블록에는 key 만 두고,
+#   bucket · region 은 여기서 -backend-config 로 넘긴다
+on:
+  workflow_call:
+    inputs:
+      stack:
+        description: "infra 아래 스택 경로 (예: core/aws)"
+        type: string
+        required: true
+      mode:
+        description: "plan | apply"
+        type: string
+        required: true
+      cluster:
+        description: "aks | eks — 이 클러스터가 있어야 실행하는 스택(bootstrap-argocd). 없으면 건너뛴다"
+        type: string
+        default: ""
+
+permissions:
+  id-token: write
+  contents: read
+  pull-requests: write
+
+env:
+  TF_VERSION: "1.17.3"
+  TF_IN_AUTOMATION: "true"
+  TF_INPUT: "false"
+  WORKING_DIR: ${{ inputs.stack }}
+  # azurerm provider 가 OIDC 토큰으로 로그인한다
+  ARM_USE_OIDC: "true"
+  ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+  ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+jobs:
+  terraform:
+    name: ${{ inputs.mode }} ${{ inputs.stack }}
+    runs-on: ubuntu-latest
+
+    environment: ${{ inputs.mode == 'apply' && 'apply' || 'plan' }}
+
+    # 같은 스택은 한 번에 하나만 실행한다 (plan 은 -lock=false 라 apply 를 막지 않는다)
+    concurrency:
+      group: tf-${{ inputs.stack }}-${{ inputs.mode }}
+      cancel-in-progress: false
+
+    env:
+      ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      # 아직 코드가 없는 스택(디렉터리만 있는 상태)은 건너뛴다
+      - name: Check Stack
+        id: stack
+        working-directory: ${{ env.WORKING_DIR }}
+        run: |
+          if compgen -G "*.tf" > /dev/null; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::${WORKING_DIR} 에 .tf 파일이 없어 건너뜁니다"
+          fi
+          # 스택(모듈 포함)이 azurerm provider 를 선언하거나 azurerm_ 리소스 · data 를 쓰면 Azure 에도 로그인한다
+          if grep -rqsE --include="*.tf" 'hashicorp/azurerm|(resource|data)[[:space:]]+"azurerm_' .; then
+            echo "azure=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "azure=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::${WORKING_DIR} 는 azurerm 을 쓰지 않아 Azure 로그인을 건너뜁니다"
+          fi
+
+      - name: Setup Terraform
+        if: steps.stack.outputs.exists == 'true'
+        uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Configure AWS Credentials (OIDC)
+        if: steps.stack.outputs.exists == 'true'
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Azure Login (OIDC)
+        if: steps.stack.outputs.exists == 'true' && steps.stack.outputs.azure == 'true'
+        uses: azure/login@v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      # bootstrap-argocd 는 클러스터가 있어야 plan/apply 할 수 있다
+      - name: Check Cluster
+        id: cluster
+        if: steps.stack.outputs.exists == 'true'
+        env:
+          CLUSTER: ${{ inputs.cluster }}
+          EKS_CLUSTER_NAME: ${{ vars.EKS_CLUSTER_NAME }}
+          AKS_CLUSTER_NAME: ${{ vars.AKS_CLUSTER_NAME }}
+          AKS_RESOURCE_GROUP: ${{ vars.AKS_RESOURCE_GROUP }}
+        run: |
+          case "$CLUSTER" in
+            "")  ready=true ;;
+            # 변수가 비어 있으면 클러스터가 없는 것으로 본다 (aws eks describe-cluster --name "" 는 성공으로 끝난다)
+            eks) [ -n "$EKS_CLUSTER_NAME" ] && aws eks describe-cluster --name "$EKS_CLUSTER_NAME" > /dev/null 2>&1 && ready=true || ready=false ;;
+            aks) [ -n "$AKS_CLUSTER_NAME" ] && [ -n "$AKS_RESOURCE_GROUP" ] && az aks show -n "$AKS_CLUSTER_NAME" -g "$AKS_RESOURCE_GROUP" > /dev/null 2>&1 && ready=true || ready=false ;;
+            *)   echo "::error::알 수 없는 cluster: $CLUSTER"; exit 1 ;;
+          esac
+          [ "$ready" = true ] || echo "::notice::$CLUSTER 클러스터가 아직 없어 ${WORKING_DIR} 를 건너뜁니다"
+          echo "ready=$ready" >> "$GITHUB_OUTPUT"
+
+      # AKS(Entra ID 인증)에 helm provider 가 접속할 때 kubelogin 을 사용한다
+      - name: Setup kubelogin
+        if: steps.cluster.outputs.ready == 'true' && inputs.cluster == 'aks'
+        run: sudo az aks install-cli --only-kubelogin
+
+      # 스택 backend 에는 key 만 있으므로 버킷 이름 · 리전을 여기서 넘긴다
+      - name: Terraform Init
+        if: steps.cluster.outputs.ready == 'true'
+        working-directory: ${{ env.WORKING_DIR }}
+        env:
+          TFSTATE_BUCKET: ${{ vars.TFSTATE_BUCKET }}
+          TFSTATE_REGION: ${{ vars.TFSTATE_REGION }}
+        run: |
+          terraform init \
+            -backend-config="bucket=$TFSTATE_BUCKET" \
+            -backend-config="region=$TFSTATE_REGION"
+
+      # plan 모드는 읽기 전용 권한이라 state lock 파일을 쓸 수 없고, apply 를 막지도 않게 lock 을 잡지 않는다
+      # apply 모드는 lock 을 잡고 plan 결과를 tfplan 파일로 남겨, 다음 단계에서 정확히 그 plan 만 apply 한다
+      - name: Terraform Plan
+        id: plan
+        if: steps.cluster.outputs.ready == 'true'
+        working-directory: ${{ env.WORKING_DIR }}
+        env:
+          LOCK_FLAG: ${{ inputs.mode == 'plan' && '-lock=false' || '' }}
+        run: |
+          set +e
+          terraform plan -no-color -detailed-exitcode -out=tfplan $LOCK_FLAG > plan.log 2>&1
+          code=$?
+          set -e
+          cat plan.log
+          # 0: 변경 없음, 2: 변경 있음, 1: 오류
+          echo "exitcode=$code" >> "$GITHUB_OUTPUT"
+          [ "$code" -ne 1 ]
+
+      # 바뀐 것이 있을 때(exitcode 2)만 apply 한다
+      - name: Terraform Apply
+        if: inputs.mode == 'apply' && steps.plan.outputs.exitcode == '2'
+        working-directory: ${{ env.WORKING_DIR }}
+        run: terraform apply -no-color tfplan
+
+      # PR 에 스택마다 plan 코멘트를 하나씩 단다. 다시 돌면 새 코멘트 대신 같은 코멘트를 고친다(marker 로 찾음)
+      - name: Post Plan to PR
+        if: always() && inputs.mode == 'plan' && github.event_name == 'pull_request' && steps.plan.outcome != 'skipped'
+        uses: actions/github-script@v9
+        env:
+          STACK: ${{ inputs.stack }}
+          PLAN_FILE: ${{ env.WORKING_DIR }}/plan.log
+          EXITCODE: ${{ steps.plan.outputs.exitcode }}
+        with:
+          script: |
+            const fs = require('fs');
+            const stack = process.env.STACK;
+            const marker = `<!-- tf-plan:${stack} -->`;
+            const status = { '0': '변경 없음', '2': '변경 있음', '1': '❌ 실패' }[process.env.EXITCODE] ?? '❌ 실패';
+            let plan = fs.existsSync(process.env.PLAN_FILE) ? fs.readFileSync(process.env.PLAN_FILE, 'utf8') : '(plan 출력 없음)';
+            // 코멘트 최대 길이(65536자)를 넘지 않게 앞부분을 자른다
+            const max = 60000;
+            if (plan.length > max) plan = '... (앞부분 생략, 전체는 Actions 로그 확인)\n' + plan.slice(-max);
+            const body = `${marker}
+            #### Terraform Plan — \`${stack}\` (${status})
+            <details><summary>plan 출력</summary>
+
+            \`\`\`
+            ${plan}
+            \`\`\`
+            </details>
+
+            *커밋 ${context.sha.substring(0, 7)} · [실행 로그](${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId})*`;
+
+            const { data: comments } = await github.rest.issues.listComments({
+              ...context.repo, issue_number: context.issue.number, per_page: 100,
+            });
+            const prev = comments.find(c => c.body?.startsWith(marker));
+            if (prev) {
+              await github.rest.issues.updateComment({ ...context.repo, comment_id: prev.id, body });
+            } else {
+              await github.rest.issues.createComment({ ...context.repo, issue_number: context.issue.number, body });
+            }

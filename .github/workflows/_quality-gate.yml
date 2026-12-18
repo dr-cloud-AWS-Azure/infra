@@ -1,0 +1,62 @@
+name: quality gate
+
+# 클라우드 자격 증명 없이 하는 정적 검사 (재사용 워크플로)
+#   fmt → validate(backend 없이) → tflint → trivy(보안 설정 검사, 경고만)
+# infra check(feat/* · dev push)와 infra plan(PR, plan 앞 단계)이 같이 쓴다
+# bootstrap 은 Git 에 없다(팀장 로컬 전용, .gitignore)
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  TF_VERSION: "1.17.3"
+
+jobs:
+  check:
+    name: fmt · validate · tflint · trivy
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Format Check
+        run: terraform fmt -check -recursive -diff
+
+      # 루트 스택(.tf 가 있고 modules 아래가 아닌 디렉터리)마다 validate 한다
+      - name: Validate
+        run: |
+          status=0
+          for dir in global shared core/azure core/aws bootstrap-argocd/azure bootstrap-argocd/aws; do
+            compgen -G "$dir/*.tf" > /dev/null || { echo "skip $dir (.tf 없음)"; continue; }
+            echo "::group::validate $dir"
+            (cd "$dir" && terraform init -backend=false -input=false > /dev/null && terraform validate -no-color) || status=1
+            echo "::endgroup::"
+          done
+          exit $status
+
+      - name: Setup TFLint
+        uses: terraform-linters/setup-tflint@v6
+
+      - name: Run TFLint
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          tflint --init --config "$GITHUB_WORKSPACE/.tflint.hcl"
+          tflint --recursive --config "$GITHUB_WORKSPACE/.tflint.hcl"
+
+      - name: Security Scan
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: config
+          scan-ref: .
+          version: v0.77.0
+          severity: MEDIUM,HIGH,CRITICAL
+          exit-code: "0"

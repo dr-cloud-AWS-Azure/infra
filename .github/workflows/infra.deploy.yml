@@ -1,0 +1,121 @@
+name: infra deploy
+
+# main 에 병합되면 바뀐 스택을 의존 순서대로 apply 한다
+#
+#   global ─▶ shared ─┬─▶ core/azure ─▶ bootstrap-argocd/azure
+#                     └─▶ core/aws   ─▶ bootstrap-argocd/aws
+#
+# 앞 단계가 바뀌지 않았으면(skipped) 건너뛰고 다음 단계를 진행한다. 앞 단계가 실패하면 멈춘다
+# 수동 실행(workflow_dispatch)은 고른 스택 하나 또는 전체를 apply 한다
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      stack:
+        description: "apply 할 스택"
+        type: choice
+        default: all
+        options:
+          - all
+          - global
+          - shared
+          - core/azure
+          - core/aws
+          - bootstrap-argocd/azure
+          - bootstrap-argocd/aws
+
+permissions:
+  id-token: write
+  contents: read
+  pull-requests: write
+
+# 배포는 한 번에 하나씩, 앞선 배포가 끝난 뒤 진행한다
+concurrency:
+  group: infra-deploy
+  cancel-in-progress: false
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      global: ${{ steps.pick.outputs.global }}
+      shared: ${{ steps.pick.outputs.shared }}
+      core-azure: ${{ steps.pick.outputs.core-azure }}
+      core-aws: ${{ steps.pick.outputs.core-aws }}
+      argocd-azure: ${{ steps.pick.outputs.argocd-azure }}
+      argocd-aws: ${{ steps.pick.outputs.argocd-aws }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Detect Changed Stacks
+        id: filter
+        if: github.event_name == 'push'
+        uses: dorny/paths-filter@v4
+        with:
+          filters: .github/filters.yml
+
+      - name: Pick Stacks
+        id: pick
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT: ${{ inputs.stack }}
+          CHANGES: ${{ steps.filter.outputs.changes || '[]' }}
+        run: |
+          declare -A path=(
+            [global]=global [shared]=shared
+            [core-azure]=core/azure [core-aws]=core/aws
+            [argocd-azure]=bootstrap-argocd/azure [argocd-aws]=bootstrap-argocd/aws
+          )
+          for key in "${!path[@]}"; do
+            if [ "$EVENT" = "workflow_dispatch" ]; then
+              [ "$INPUT" = "all" ] || [ "$INPUT" = "${path[$key]}" ] && v=true || v=false
+            else
+              echo "$CHANGES" | jq -e --arg k "$key" 'index($k) != null' > /dev/null && v=true || v=false
+            fi
+            echo "$key=$v" | tee -a "$GITHUB_OUTPUT"
+          done
+
+  global:
+    needs: changes
+    if: needs.changes.outputs.global == 'true'
+    uses: ./.github/workflows/_terraform.yml
+    with: { stack: global, mode: apply }
+    secrets: inherit
+
+  shared:
+    needs: [changes, global]
+    if: ${{ !failure() && !cancelled() && needs.changes.outputs.shared == 'true' }}
+    uses: ./.github/workflows/_terraform.yml
+    with: { stack: shared, mode: apply }
+    secrets: inherit
+
+  core-azure:
+    needs: [changes, shared]
+    if: ${{ !failure() && !cancelled() && needs.changes.outputs.core-azure == 'true' }}
+    uses: ./.github/workflows/_terraform.yml
+    with: { stack: core/azure, mode: apply }
+    secrets: inherit
+
+  core-aws:
+    needs: [changes, shared]
+    if: ${{ !failure() && !cancelled() && needs.changes.outputs.core-aws == 'true' }}
+    uses: ./.github/workflows/_terraform.yml
+    with: { stack: core/aws, mode: apply }
+    secrets: inherit
+
+  # 클러스터가 준비된 뒤 Argo CD 와 root Application 을 설치한다
+  argocd-azure:
+    needs: [changes, core-azure]
+    if: ${{ !failure() && !cancelled() && needs.changes.outputs.argocd-azure == 'true' }}
+    uses: ./.github/workflows/_terraform.yml
+    with: { stack: bootstrap-argocd/azure, mode: apply, cluster: aks }
+    secrets: inherit
+
+  argocd-aws:
+    needs: [changes, core-aws]
+    if: ${{ !failure() && !cancelled() && needs.changes.outputs.argocd-aws == 'true' }}
+    uses: ./.github/workflows/_terraform.yml
+    with: { stack: bootstrap-argocd/aws, mode: apply, cluster: eks }
+    secrets: inherit

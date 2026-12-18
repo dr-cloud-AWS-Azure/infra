@@ -1,0 +1,29 @@
+# 스택별 변경 감지 규칙 (dorny/paths-filter). infra.plan.yml · infra.deploy.yml 이 같이 쓴다
+# 모듈은 쓰는 스택 아래(core/<cloud>/modules)에 있어 스택 경로 규칙에 함께 걸린다
+_common: &common
+  - ".github/workflows/_terraform.yml"
+  - ".github/filters.yml"
+
+global:
+  - *common
+  - "global/**"
+
+shared:
+  - *common
+  - "shared/**"
+
+core-azure:
+  - *common
+  - "core/azure/**"
+
+core-aws:
+  - *common
+  - "core/aws/**"
+
+argocd-azure:
+  - *common
+  - "bootstrap-argocd/azure/**"
+
+argocd-aws:
+  - *common
+  - "bootstrap-argocd/aws/**"

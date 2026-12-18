@@ -1,0 +1,90 @@
+name: infra plan
+
+# feat → dev PR, dev → main PR 마다 돈다 (gallery-eks 의 review 워크플로와 같은 순서)
+#   quality-gate(정적 검사) → changes(바뀐 스택 찾기) → plan(바뀐 스택만, PR 코멘트) → plan-gate
+# plan-gate 가 ruleset 의 필수 체크다. 검사와 plan 이 모두 성공해야 병합할 수 있다
+# bootstrap 은 Git 에 없고 팀장이 로컬에서만 apply 하므로 대상이 아니다
+on:
+  pull_request:
+    branches: [dev, main]
+    types: [opened, reopened, synchronize]
+
+permissions:
+  id-token: write
+  contents: read
+  pull-requests: write
+
+jobs:
+  quality-gate:
+    uses: ./.github/workflows/_quality-gate.yml
+
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+      any: ${{ steps.matrix.outputs.any }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Detect Changed Stacks
+        id: filter
+        uses: dorny/paths-filter@v4
+        with:
+          filters: .github/filters.yml
+
+      - name: Build Matrix
+        id: matrix
+        env:
+          CHANGES: ${{ steps.filter.outputs.changes }}
+        run: |
+          # 필터 이름 → 스택 경로 · 선행 클러스터
+          jq -nc --argjson c "$CHANGES" '
+            {
+              "global":       {stack: "global",                 cluster: ""},
+              "shared":       {stack: "shared",                 cluster: ""},
+              "core-azure":   {stack: "core/azure",             cluster: ""},
+              "core-aws":     {stack: "core/aws",               cluster: ""},
+              "argocd-azure": {stack: "bootstrap-argocd/azure", cluster: "aks"},
+              "argocd-aws":   {stack: "bootstrap-argocd/aws",   cluster: "eks"}
+            } as $map
+            | [ $c[] | select($map[.]) | $map[.] ]
+          ' > matrix.json
+          cat matrix.json
+          echo "matrix=$(cat matrix.json)" >> "$GITHUB_OUTPUT"
+          [ "$(jq length matrix.json)" -gt 0 ] && echo "any=true" >> "$GITHUB_OUTPUT" || echo "any=false" >> "$GITHUB_OUTPUT"
+
+  plan:
+    needs: [quality-gate, changes]
+    if: needs.changes.outputs.any == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.changes.outputs.matrix) }}
+    uses: ./.github/workflows/_terraform.yml
+    with:
+      stack: ${{ matrix.stack }}
+      cluster: ${{ matrix.cluster }}
+      mode: plan
+    secrets: inherit
+
+  # ruleset 필수 체크. 앞 단계가 실패하거나 취소되면 실패한다
+  # 바뀐 스택이 없어 plan 을 건너뛴 경우는 성공으로 본다
+  plan-gate:
+    needs: [quality-gate, changes, plan]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check Results
+        env:
+          QUALITY: ${{ needs.quality-gate.result }}
+          CHANGES: ${{ needs.changes.result }}
+          PLAN: ${{ needs.plan.result }}
+          ANY: ${{ needs.changes.outputs.any }}
+        run: |
+          echo "quality-gate=$QUALITY changes=$CHANGES plan=$PLAN (바뀐 스택 있음: $ANY)"
+          [ "$QUALITY" = success ] || { echo "::error::quality-gate 실패"; exit 1; }
+          [ "$CHANGES" = success ] || { echo "::error::변경 감지 실패"; exit 1; }
+          if [ "$ANY" = true ]; then
+            [ "$PLAN" = success ] || { echo "::error::plan 실패"; exit 1; }
+          fi

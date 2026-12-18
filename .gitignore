@@ -1,0 +1,25 @@
+### Terraform ###
+**/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+tfplan
+plan.log
+crash.log
+crash.*.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+.terraform.rc
+terraform.rc
+
+### Bootstrap ###
+# 팀장이 로컬에서만 apply 한다(state 버킷 · apply 용 OIDC 역할). 팀원 · CI 는 쓰지 않으므로 Git 에 올리지 않는다
+/bootstrap/
+# 민감한 값은 tfvars 대신 Key Vault · Secrets Manager 에 둔다
+
+### OS / IDE ###
+.DS_Store
+.idea/
+.vscode/

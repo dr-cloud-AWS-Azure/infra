@@ -1,0 +1,14 @@
+name: infra check
+
+# feat/* · dev 에 push 할 때 정적 검사만 한다 (PR 을 열기 전에 미리 확인하는 용도)
+# PR 에서는 infra plan 이 같은 검사를 plan 앞 단계로 돌린다
+on:
+  push:
+    branches: [dev, "feat/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  quality-gate:
+    uses: ./.github/workflows/_quality-gate.yml
