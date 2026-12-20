@@ -40,9 +40,11 @@ locals {
         apply_method = "pending-reboot"
       }
 
-      # Azure 가 내부용으로 쓰는 mysql 데이터베이스의 테이블은 RDS 에 없으므로 복제하지 않는다
-      replicate-wild-ignore-table = {
-        value        = "mysql.__%"
+      # 앱 데이터베이스만 복제한다 (core/azure 의 MySQL 데이터베이스와 같게 유지한다)
+      #   Azure 가 mysql 데이터베이스에 두는 내부용 테이블은 RDS 에 없어 복제하면 오류가 난다
+      #   RDS 는 mysql 데이터베이스를 제외하는 필터를 받지 않으므로, 복제할 것을 지정하는 방식을 쓴다
+      replicate-wild-do-table = {
+        value        = "petclinic.%,petclinic_dev.%"
         apply_method = "immediate"
       }
     }
