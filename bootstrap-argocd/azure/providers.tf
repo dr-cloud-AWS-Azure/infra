@@ -7,6 +7,11 @@ terraform {
       source  = "hashicorp/azurerm"
       version = "~> 5.0"
     }
+    # azurerm 의 AKS data 는 Automatic 클러스터를 조회하지 못해 Azure API 로 조회한다
+    azapi = {
+      source  = "azure/azapi"
+      version = "~> 2.0"
+    }
   }
 
   # bucket · region 은 CI 가 -backend-config 로 넘긴다 (README 3. state)
@@ -23,3 +28,5 @@ terraform {
 provider "azurerm" {
   features {}
 }
+
+provider "azapi" {}
