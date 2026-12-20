@@ -17,4 +17,11 @@ locals {
     Stack        = "core/aws"
   }
 
+  # 다른 스택이 만든 것
+  infra = {
+    # core/azure network 모듈의 MySQL 서브넷 대역
+    azure = {
+      mysql_cidr = "172.20.4.0/24"
+    }
+  }
 }
