@@ -41,7 +41,7 @@ output "subnet" {
   }
 }
 
-# AKS 를 만드는 platform 계층이 network_profile 에 그대로 넣는다
+# AKS 를 만드는 platform 계층이 networkProfile 에 그대로 넣는다
 output "kubernetes" {
   value = local.kubernetes
 }
