@@ -122,11 +122,6 @@ jobs:
           [ "$ready" = true ] || echo "::notice::$CLUSTER 클러스터가 아직 없어 ${WORKING_DIR} 를 건너뜁니다"
           echo "ready=$ready" >> "$GITHUB_OUTPUT"
 
-      # AKS(Entra ID 인증)에 helm provider 가 접속할 때 kubelogin 을 사용한다
-      - name: Setup kubelogin
-        if: steps.cluster.outputs.ready == 'true' && inputs.cluster == 'aks'
-        run: sudo az aks install-cli --only-kubelogin
-
       # 스택 backend 에는 key 만 있으므로 버킷 이름 · 리전을 여기서 넘긴다
       - name: Terraform Init
         if: steps.cluster.outputs.ready == 'true'
