@@ -87,4 +87,9 @@ resource "azurerm_mysql_flexible_database" "this" {
   server_name         = azurerm_mysql_flexible_server.this.name
   charset             = "utf8mb4"
   collation           = "utf8mb4_0900_ai_ci"
+
+  # 목록에서 이름을 빼거나 바꿔도 데이터가 지워지지 않게 한다
+  lifecycle {
+    prevent_destroy = true
+  }
 }

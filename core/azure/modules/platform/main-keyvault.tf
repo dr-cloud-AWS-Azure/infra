@@ -13,6 +13,11 @@ resource "azurerm_key_vault" "this" {
   soft_delete_retention_days = 7
 
   tags = local.tags
+
+  # 접속 정보가 든 vault 를 실수로 지우지 않게 한다
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 #
