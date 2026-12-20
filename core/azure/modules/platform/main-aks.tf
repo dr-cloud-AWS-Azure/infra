@@ -3,7 +3,7 @@ data "azurerm_resource_group" "this" {
 }
 
 resource "azurerm_private_dns_zone" "aks" {
-  name                = local.private_dns_zone.name
+  name                = local.private_dns_zone.aks.name
   resource_group_name = local.resource_group_name
 
   tags = local.tags

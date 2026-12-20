@@ -49,3 +49,24 @@ variable "aks_acr_id" {
 variable "aks_access_admin_principal_ids" {
   type = map(string)
 }
+
+#
+# mysql variables
+#
+
+# MySQL 에 위임한 서브넷
+variable "mysql_subnet_id" {
+  type = string
+}
+
+# 사설 DNS 영역을 연결할 VNet
+variable "mysql_vnet_id" {
+  type = string
+}
+
+#
+# key vault variables
+#
+variable "key_vault_tenant_id" {
+  type = string
+}

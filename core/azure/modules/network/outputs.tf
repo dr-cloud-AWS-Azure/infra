@@ -6,7 +6,7 @@ output "vnet" {
   }
 }
 
-# 뒤 계층(platform · database · VPN)이 module.network.subnet["aks-system"].id 처럼 이름으로 찾는다
+# 뒤 계층(platform · VPN)이 module.network.subnet["aks-system"].id 처럼 이름으로 찾는다
 output "subnet" {
   value = {
     (local.subnet.appgw.name) = {
