@@ -4,11 +4,11 @@
 #   그래서 az aks command invoke 로 Azure 를 거쳐 클러스터 안에서 helm 을 실행한다 (scripts/helm-upgrade.sh)
 #   실행하는 주체(kdt-github-action)의 AKS RBAC Cluster Admin 은 core/azure 에서 할당한다
 #
-#   차트 버전이나 values 가 바뀌면 다시 실행한다. 이 리소스를 지워도 Argo CD 는 클러스터에 남는다
+#   차트 버전이나 values 가 바뀌거나, 클러스터를 다시 만들어 private FQDN 이 달라지면 다시 실행한다. 이 리소스를 지워도 Argo CD 는 클러스터에 남는다
 #
 resource "terraform_data" "argocd" {
   triggers_replace = [
-    data.azurerm_kubernetes_cluster.this.id,
+    data.azapi_resource.aks.output.private_fqdn,
     local.argocd.repository,
     local.argocd.server,
     filesha256(local.argocd.server.values),
@@ -33,7 +33,7 @@ resource "terraform_data" "argocd" {
 
 resource "terraform_data" "argocd_apps" {
   triggers_replace = [
-    data.azurerm_kubernetes_cluster.this.id,
+    data.azapi_resource.aks.output.private_fqdn,
     local.argocd.repository,
     local.argocd.apps,
     filesha256(local.argocd.apps.values),
