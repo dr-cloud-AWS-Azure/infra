@@ -21,4 +21,15 @@ locals {
     Stack        = "core/azure"
   }
 
+  # 다른 스택이 만든 것 (이름으로 찾는다)
+  infra = {
+    acr = {
+      name = replace("${local.namespace}acr", "-", "")
+    }
+
+    apply = {
+      identity_name = "kdt-github-action"
+      identity_rg   = "doloop-dr-rg-bootstrap"
+    }
+  }
 }

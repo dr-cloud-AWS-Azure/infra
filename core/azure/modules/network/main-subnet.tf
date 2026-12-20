@@ -18,6 +18,11 @@ resource "azurerm_subnet" "system" {
   virtual_network_name = azurerm_virtual_network.this.name
 
   address_prefixes = local.subnet.system.address_prefixes
+
+  # AKS Automatic 이 클러스터를 만들 때 이 서브넷에 위임을 직접 추가한다. 다음 apply 가 지우지 않게 무시한다
+  lifecycle {
+    ignore_changes = [delegation]
+  }
 }
 
 #
