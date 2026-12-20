@@ -12,6 +12,10 @@ terraform {
       source  = "azure/azapi"
       version = "~> 2.0"
     }
+    random = {
+      source  = "hashicorp/random"
+      version = "~> 3.7"
+    }
   }
 
   # bucket · region 은 CI 가 -backend-config 로 넘긴다 (README 3. state)

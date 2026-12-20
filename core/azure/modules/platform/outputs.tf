@@ -10,10 +10,37 @@ output "aks" {
   }
 }
 
-# AWS 에서 VPN 으로 API 서버에 접근할 때 이 영역의 이름을 풀 수 있어야 한다
+output "mysql" {
+  value = {
+    id        = azurerm_mysql_flexible_server.this.id
+    name      = azurerm_mysql_flexible_server.this.name
+    fqdn      = azurerm_mysql_flexible_server.this.fqdn
+    version   = azurerm_mysql_flexible_server.this.version
+    databases = { for k, v in azurerm_mysql_flexible_database.this : k => v.name }
+  }
+}
+
+output "key_vault" {
+  value = {
+    id   = azurerm_key_vault.this.id
+    name = azurerm_key_vault.this.name
+    uri  = azurerm_key_vault.this.vault_uri
+
+    secret = local.key_vault.secret
+  }
+}
+
+# AWS 에서 VPN 으로 API 서버 · MySQL 에 접근할 때 이 영역들의 이름을 풀 수 있어야 한다
 output "private_dns_zone" {
   value = {
-    id   = azurerm_private_dns_zone.aks.id
-    name = azurerm_private_dns_zone.aks.name
+    aks = {
+      id   = azurerm_private_dns_zone.aks.id
+      name = azurerm_private_dns_zone.aks.name
+    }
+
+    mysql = {
+      id   = azurerm_private_dns_zone.mysql.id
+      name = azurerm_private_dns_zone.mysql.name
+    }
   }
 }
