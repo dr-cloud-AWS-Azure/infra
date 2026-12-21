@@ -1,6 +1,84 @@
 locals {
   namespace = var.namespace
 
+  account_id = data.aws_caller_identity.current.account_id
+  region     = data.aws_region.current.region
+
+  eks = {
+    name = "main"
+
+    # AKS(1.36)와 같은 마이너 버전. 앱 매니페스트를 두 클러스터에 그대로 쓴다
+    version = "1.36"
+
+    subnet_ids   = var.eks_subnet_ids
+    service_cidr = var.eks_service_cidr
+
+    # 비공개 클러스터: API 서버는 VPC 안에서만 접속할 수 있다
+    #   GitHub Actions 는 클러스터에 직접 접속하지 않고, VPC 안의 CodeBuild(helm 실행기)를 거친다
+    endpoint_public_access  = false
+    endpoint_private_access = true
+
+    # 표준 지원이 끝난 버전을 계속 사용할 때 부과되는 연장 지원 요금을 피한다
+    upgrade_support_type = "STANDARD"
+
+    compute_config = {
+      node_pools = ["general-purpose", "system"]
+    }
+
+    # Gateway API CRD 를 EKS 가 설치 · 관리한다(Managed). 장애 때 Gateway(ALB)를 만들려면 필요하다
+    gateway_api_crds_managed = true
+
+    access_config = {
+      authentication_mode = "API"
+
+      # 클러스터를 만든 주체(CI apply 역할)에게 자동으로 관리자 권한을 주지 않는다. 아래 목록으로만 준다
+      bootstrap_cluster_creator_admin_permissions = false
+    }
+
+    access = merge(var.eks_access, {
+      # helm 실행기 (CodeBuild)
+      "role/${local.namespace}-iamrole-${local.iamrole.helm.name}" = "AmazonEKSClusterAdminPolicy"
+    })
+  }
+
+  #
+  # helm 실행기
+  #   비공개 EKS 에 helm 을 실행하는 CodeBuild 프로젝트. AKS 의 az aks command invoke 와 같은 역할이다
+  #   bootstrap-argocd/aws 가 빌드를 시작하며 실행할 helm 명령과 values 를 넘긴다 (평소에는 비용이 없다)
+  #
+  helm = {
+    name = "eks-helm"
+
+    vpc_id     = var.eks_vpc_id
+    subnet_ids = var.eks_subnet_ids
+
+    image        = "aws/codebuild/amazonlinux-x86_64-standard:5.0"
+    compute_type = "BUILD_GENERAL1_SMALL"
+    timeout      = 30 # 분
+  }
+
+  iamrole = {
+    eks_cluster = {
+      name = "eks-cluster"
+
+      assume_role_policy = data.aws_iam_policy_document.eks_cluster_assume_role.json
+      policy_arns        = { for k, p in data.aws_iam_policy.eks_cluster : k => p.arn }
+    }
+
+    helm = {
+      name = "eks-helm"
+
+      assume_role_policy = data.aws_iam_policy_document.helm_assume_role.json
+    }
+
+    eks_node = {
+      name = "eks-node"
+
+      assume_role_policy = data.aws_iam_policy_document.eks_node_assume_role.json
+      policy_arns        = { for k, p in data.aws_iam_policy.eks_node : k => p.arn }
+    }
+  }
+
   rds = {
     name = "main"
 

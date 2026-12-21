@@ -1,6 +1,7 @@
 #
 # core/azure 는 계층(module)으로 나눈다. 앞 계층의 출력을 뒤 계층이 받는다
-#   network ──(VNet · 서브넷)──▶ platform(AKS · MySQL · Key Vault)   (vpn 은 이후 추가)
+#   network ──(VNet · 서브넷)──▶ platform(AKS · MySQL · Key Vault)
+# AWS 와 잇는 VPN 은 core/vpn 스택에 있다
 #
 module "network" {
   source    = "./modules/network"

@@ -3,6 +3,26 @@ variable "namespace" {
 }
 
 #
+# eks variables
+#
+variable "eks_vpc_id" {
+  type = string
+}
+
+variable "eks_subnet_ids" {
+  type = list(string)
+}
+
+variable "eks_service_cidr" {
+  type = string
+}
+
+# 클러스터 접근 권한. key 는 계정 ID 를 뺀 IAM 주체 경로, value 는 EKS 접근 정책 이름
+variable "eks_access" {
+  type = map(string)
+}
+
+#
 # rds variables
 #
 variable "rds_vpc_id" {
