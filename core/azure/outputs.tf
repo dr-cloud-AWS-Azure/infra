@@ -17,3 +17,7 @@ output "platform_key_vault" {
 output "platform_private_dns_zone" {
   value = module.platform.private_dns_zone
 }
+
+output "platform_external_secrets" {
+  value = module.platform.external_secrets
+}

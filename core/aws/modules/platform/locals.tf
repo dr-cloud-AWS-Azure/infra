@@ -57,12 +57,48 @@ locals {
     timeout      = 30 # 분
   }
 
+  #
+  # 앱 접속 정보 (Secrets Manager)
+  #   RDS 에는 복제로 prod 데이터베이스만 들어오므로 prod 만 만든다
+  #   계정은 복제되지 않는다. RDS 안의 앱 계정은 DB 작업(복제 연결)에서 이 비밀번호로 만든다
+  #   Azure 와 비밀번호가 다르다 (core/aws 는 Azure 장애 때도 혼자 돌아야 해서 Azure 를 읽지 않는다)
+  #
+  app_secret = {
+    prod = {
+      name     = "${local.namespace}/k8s/petclinic-db-prod"
+      database = "petclinic"
+      username = "petclinic"
+    }
+  }
+
+  # 비밀번호를 바꿀 때 1 올리고, RDS 계정 비밀번호도 같이 바꾼다
+  app_password_version = 1
+
+  #
+  # External Secrets (k8s 레포 addon)
+  #   EKS Pod Identity: 이 서비스 계정의 파드가 아래 역할을 받아 Secrets Manager 를 읽는다
+  #   읽을 수 있는 비밀은 ${namespace}/k8s/ 아래뿐이다
+  #
+  external_secrets = {
+    name = "external-secrets"
+
+    namespace       = "external-secrets"
+    service_account = "external-secrets"
+    secret_prefix   = "${local.namespace}/k8s/"
+  }
+
   iamrole = {
     eks_cluster = {
       name = "eks-cluster"
 
       assume_role_policy = data.aws_iam_policy_document.eks_cluster_assume_role.json
       policy_arns        = { for k, p in data.aws_iam_policy.eks_cluster : k => p.arn }
+    }
+
+    external_secrets = {
+      name = "external-secrets"
+
+      assume_role_policy = data.aws_iam_policy_document.external_secrets_assume_role.json
     }
 
     helm = {

@@ -55,6 +55,13 @@ locals {
       prod = "petclinic"
       dev  = "petclinic_dev"
     }
+
+    # 앱 계정 (데이터베이스마다 하나, 이름은 데이터베이스와 같다)
+    #   Key Vault 에 접속 정보만 만든다. MySQL 안의 계정은 DB 작업(복제 연결)에서 이 비밀번호로 만든다
+    #   비밀번호를 바꿀 때 1 올리고, MySQL 계정 비밀번호도 같이 바꾼다
+    app = {
+      password_version = 1
+    }
   }
 
   key_vault = {
@@ -63,7 +70,23 @@ locals {
 
     secret = {
       mysql_admin = "mysql-admin"
+
+      # 앱 접속 정보 (External Secrets 가 읽어 k8s Secret 으로 만든다)
+      app = { for env, db in local.mysql.databases : env => "petclinic-db-${env}" }
     }
+  }
+
+  #
+  # External Secrets (k8s 레포 addon)
+  #   AKS 워크로드 ID: 이 서비스 계정의 토큰으로 관리 ID 에 로그인해 Key Vault 를 읽는다
+  #   k8s 레포의 서비스 계정에 azure.workload.identity/client-id 로 이 관리 ID 의 client_id 를 넣는다
+  #
+  external_secrets = {
+    name = "external-secrets"
+
+    namespace       = "external-secrets"
+    service_account = "external-secrets"
+    oidc_issuer_url = azapi_resource.aks.output.oidc_issuer_url
   }
 
   private_dns_zone = {
