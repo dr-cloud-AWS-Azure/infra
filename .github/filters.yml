@@ -20,6 +20,10 @@ core-aws:
   - *common
   - "core/aws/**"
 
+core-vpn:
+  - *common
+  - "core/vpn/**"
+
 argocd-azure:
   - *common
   - "bootstrap-argocd/azure/**"

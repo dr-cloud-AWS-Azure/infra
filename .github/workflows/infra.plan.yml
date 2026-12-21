@@ -45,6 +45,7 @@ jobs:
               "shared":       {stack: "shared",                 cluster: ""},
               "core-azure":   {stack: "core/azure",             cluster: ""},
               "core-aws":     {stack: "core/aws",               cluster: ""},
+              "core-vpn":     {stack: "core/vpn",               cluster: ""},
               "argocd-azure": {stack: "bootstrap-argocd/azure", cluster: "aks"},
               "argocd-aws":   {stack: "bootstrap-argocd/aws",   cluster: "eks"}
             } as $map

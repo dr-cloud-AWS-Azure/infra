@@ -22,8 +22,9 @@ infra/
 ├── core/
 │   ├── azure/                     ③ VNet · AKS Automatic · MySQL · Key Vault · Traffic Manager · DNS
 │   │   └── modules/               core/azure 가 쓰는 모듈
-│   └── aws/                       ③ VPC · EKS Auto Mode · RDS · NAT · Secrets Manager
-│       └── modules/               core/aws 가 쓰는 모듈
+│   ├── aws/                       ③ VPC · EKS Auto Mode · RDS · NAT · Secrets Manager
+│   │   └── modules/               core/aws 가 쓰는 모듈
+│   └── vpn/                       ③ Azure ↔ AWS Site-to-Site VPN (core/azure · core/aws 다음)
 ├── bootstrap-argocd/
 │   ├── azure/                     ④ AKS 에 Argo CD(Helm 차트) + root Application (site: azure)
 │   └── aws/                       ④ EKS 에 Argo CD(Helm 차트) + root Application (site: aws)
@@ -59,6 +60,7 @@ apply 순서와 변경 감지(`.github/filters.yml`):
 | shared | `shared/**` | global |
 | core/azure | `core/azure/**` (모듈 `core/azure/modules` 포함) | shared |
 | core/aws | `core/aws/**` (모듈 `core/aws/modules` 포함) | shared |
+| core/vpn | `core/vpn/**` | core/azure · core/aws |
 | bootstrap-argocd/azure | `bootstrap-argocd/azure/**` | core/azure (AKS 가 없으면 건너뜀) |
 | bootstrap-argocd/aws | `bootstrap-argocd/aws/**` | core/aws (EKS 가 없으면 건너뜀) |
 
@@ -91,6 +93,7 @@ terraform init -backend-config="bucket=<TFSTATE_BUCKET>" -backend-config="region
 | global | `global/terraform.tfstate` |
 | shared | `shared/terraform.tfstate` |
 | core/azure · core/aws | `core/azure/terraform.tfstate` · `core/aws/terraform.tfstate` |
+| core/vpn | `core/vpn/terraform.tfstate` |
 | bootstrap-argocd/azure · aws | `bootstrap-argocd/azure/terraform.tfstate` · `bootstrap-argocd/aws/terraform.tfstate` |
 
 Azure 스택도 state 는 S3 에 둔다. 그래서 모든 CI job 이 AWS 에 로그인하고, Azure 에는 azurerm provider 를 쓰는 스택(모듈 포함)만 로그인한다.

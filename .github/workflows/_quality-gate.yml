@@ -34,7 +34,7 @@ jobs:
       - name: Validate
         run: |
           status=0
-          for dir in global shared core/azure core/aws bootstrap-argocd/azure bootstrap-argocd/aws; do
+          for dir in global shared core/azure core/aws core/vpn bootstrap-argocd/azure bootstrap-argocd/aws; do
             compgen -G "$dir/*.tf" > /dev/null || { echo "skip $dir (.tf 없음)"; continue; }
             echo "::group::validate $dir"
             (cd "$dir" && terraform init -backend=false -input=false > /dev/null && terraform validate -no-color) || status=1
