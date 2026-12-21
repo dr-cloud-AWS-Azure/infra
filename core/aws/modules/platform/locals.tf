@@ -72,7 +72,37 @@ locals {
   }
 
   # 비밀번호를 바꿀 때 1 올리고, RDS 계정 비밀번호도 같이 바꾼다
-  app_password_version = 1
+  # 2: 점검 로그에 값이 찍혀 새로 만들었다 (RDS 계정을 만들기 전)
+  app_password_version = 2
+
+  #
+  # DB 작업 실행기 (CodeBuild, bootstrap-DB)
+  #   VPC 사설 서브넷에서 돌아 RDS 와 Azure MySQL(VPN) 둘 다 닿는다
+  #   이미지는 MySQL 공식 이미지(mysql, mysqldump 포함). 비밀번호는 Secrets Manager 에서 환경 변수로 받는다
+  #
+  db_ops = {
+    name = "db-ops"
+
+    vpc_id     = var.eks_vpc_id
+    subnet_ids = var.eks_subnet_ids
+
+    image        = "public.ecr.aws/docker/library/mysql:8.4"
+    compute_type = "BUILD_GENERAL1_SMALL"
+    timeout      = 60 # 분
+
+    # 읽을 수 있는 비밀: 작업용(ops) · 앱용(k8s) · RDS 관리자
+    secret_prefixes = ["${local.namespace}/ops/", "${local.namespace}/k8s/"]
+  }
+
+  #
+  # 복제 계정 비밀번호 (Azure MySQL 에 이 비밀번호로 repl 계정을 만들고 RDS 가 이 계정으로 붙는다)
+  #   비밀번호를 바꿀 때 1 올리고, bootstrap-DB 스크립트를 다시 돌려 양쪽에 반영한다
+  #
+  repl_secret = {
+    name             = "${local.namespace}/ops/mysql-repl"
+    username         = "repl"
+    password_version = 1
+  }
 
   #
   # External Secrets (k8s 레포 addon)
@@ -99,6 +129,12 @@ locals {
       name = "external-secrets"
 
       assume_role_policy = data.aws_iam_policy_document.external_secrets_assume_role.json
+    }
+
+    db_ops = {
+      name = "db-ops"
+
+      assume_role_policy = data.aws_iam_policy_document.codebuild_assume_role.json
     }
 
     helm = {

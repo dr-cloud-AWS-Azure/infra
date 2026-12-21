@@ -42,7 +42,8 @@ locals {
 
       # 비밀번호를 바꿀 때 1 올린다. MySQL 과 Key Vault 에 같은 새 비밀번호가 들어간다
       # 둘 중 하나만 성공하고 apply 가 실패했을 때도 1 올려서 다시 맞춘다
-      password_version = 1
+      # 2: AWS Secrets Manager 사본을 같이 쓰려고 새로 만들었다
+      password_version = 2
     }
 
     configurations = {
@@ -60,7 +61,7 @@ locals {
     #   Key Vault 에 접속 정보만 만든다. MySQL 안의 계정은 DB 작업(복제 연결)에서 이 비밀번호로 만든다
     #   비밀번호를 바꿀 때 1 올리고, MySQL 계정 비밀번호도 같이 바꾼다
     app = {
-      password_version = 1
+      password_version = 2
     }
   }
 
@@ -74,6 +75,15 @@ locals {
       # 앱 접속 정보 (External Secrets 가 읽어 k8s Secret 으로 만든다)
       app = { for env, db in local.mysql.databases : env => "petclinic-db-${env}" }
     }
+  }
+
+  #
+  # 비밀번호 사본 (AWS Secrets Manager)
+  #   AWS VPC 안의 DB 작업 CodeBuild(bootstrap-DB)가 Azure MySQL 계정을 만들 때 읽는다. Failback 때도 쓴다
+  #   Key Vault 와 같은 비밀번호를 같은 apply 에서 쓴다. 비밀번호를 바꿀 때만 쓰이므로 사본만 고칠 수는 없다
+  #
+  secret_copy = {
+    prefix = "${local.namespace}/ops/azure-"
   }
 
   #

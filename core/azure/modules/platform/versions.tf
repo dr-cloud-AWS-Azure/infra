@@ -16,5 +16,10 @@ terraform {
       source  = "hashicorp/random"
       version = "~> 3.7"
     }
+    # MySQL 비밀번호 사본을 AWS Secrets Manager 에 쓴다
+    aws = {
+      source  = "hashicorp/aws"
+      version = "~> 6.0"
+    }
   }
 }

@@ -13,3 +13,7 @@ output "platform_rds" {
 output "platform_external_secrets" {
   value = module.platform.external_secrets
 }
+
+output "platform_db_ops" {
+  value = module.platform.db_ops
+}

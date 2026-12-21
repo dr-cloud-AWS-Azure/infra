@@ -75,3 +75,22 @@ resource "aws_iam_role_policy" "external_secrets" {
   role   = aws_iam_role.external_secrets.id
   policy = data.aws_iam_policy_document.external_secrets.json
 }
+
+#
+# DB 작업 실행기 역할 (CodeBuild, bootstrap-DB)
+#
+resource "aws_iam_role" "db_ops" {
+  name = "${local.namespace}-iamrole-${local.iamrole.db_ops.name}"
+
+  assume_role_policy = local.iamrole.db_ops.assume_role_policy
+
+  tags = {
+    Name = "${local.namespace}-iamrole-${local.iamrole.db_ops.name}"
+  }
+}
+
+resource "aws_iam_role_policy" "db_ops" {
+  name   = "db-ops"
+  role   = aws_iam_role.db_ops.id
+  policy = data.aws_iam_policy_document.db_ops.json
+}

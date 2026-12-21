@@ -108,3 +108,50 @@ resource "azapi_resource_action" "app" {
     "properties.value" = tostring(local.mysql.app.password_version)
   }
 }
+
+#
+# 비밀번호 사본 (AWS Secrets Manager)
+#   Key Vault 에 넣는 값과 같은 JSON 을 같은 apply 에서 쓴다. write-only 라 state 와 plan 에 남지 않는다
+#
+resource "aws_secretsmanager_secret" "mysql_admin_copy" {
+  name        = "${local.secret_copy.prefix}${local.key_vault.secret.mysql_admin}"
+  description = "Copy of Azure MySQL admin (Key Vault ${local.key_vault.secret.mysql_admin}). Read by DB ops CodeBuild"
+
+  recovery_window_in_days = 7
+}
+
+resource "aws_secretsmanager_secret_version" "mysql_admin_copy" {
+  secret_id = aws_secretsmanager_secret.mysql_admin_copy.id
+
+  secret_string_wo = jsonencode({
+    host     = azurerm_mysql_flexible_server.this.fqdn
+    port     = 3306
+    username = local.mysql.admin.login
+    password = ephemeral.random_password.mysql_admin.result
+  })
+  secret_string_wo_version = local.mysql.admin.password_version
+}
+
+resource "aws_secretsmanager_secret" "app_copy" {
+  for_each = local.mysql.databases
+
+  name        = "${local.secret_copy.prefix}${local.key_vault.secret.app[each.key]}"
+  description = "Copy of Azure MySQL app account (Key Vault ${local.key_vault.secret.app[each.key]}). Read by DB ops CodeBuild"
+
+  recovery_window_in_days = 7
+}
+
+resource "aws_secretsmanager_secret_version" "app_copy" {
+  for_each = local.mysql.databases
+
+  secret_id = aws_secretsmanager_secret.app_copy[each.key].id
+
+  secret_string_wo = jsonencode({
+    host     = azurerm_mysql_flexible_server.this.fqdn
+    port     = 3306
+    database = each.value
+    username = each.value
+    password = ephemeral.random_password.app[each.key].result
+  })
+  secret_string_wo_version = local.mysql.app.password_version
+}

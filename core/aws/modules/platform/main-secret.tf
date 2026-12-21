@@ -37,3 +37,32 @@ resource "aws_secretsmanager_secret_version" "app" {
   })
   secret_string_wo_version = local.app_password_version
 }
+
+#
+# 복제 계정 비밀번호 (DB 작업 실행기만 읽는다)
+#
+ephemeral "random_password" "repl" {
+  length  = 32
+  special = false
+
+  min_upper   = 1
+  min_lower   = 1
+  min_numeric = 1
+}
+
+resource "aws_secretsmanager_secret" "repl" {
+  name        = local.repl_secret.name
+  description = "Replication account on Azure MySQL used by RDS. Read by DB ops CodeBuild"
+
+  recovery_window_in_days = 7
+}
+
+resource "aws_secretsmanager_secret_version" "repl" {
+  secret_id = aws_secretsmanager_secret.repl.id
+
+  secret_string_wo = jsonencode({
+    username = local.repl_secret.username
+    password = ephemeral.random_password.repl.result
+  })
+  secret_string_wo_version = local.repl_secret.password_version
+}
