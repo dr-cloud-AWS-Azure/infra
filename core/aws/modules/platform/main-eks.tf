@@ -114,3 +114,14 @@ resource "aws_eks_access_policy_association" "this" {
     type = "cluster"
   }
 }
+
+#
+# External Secrets 서비스 계정에 역할을 준다 (EKS Pod Identity, Auto Mode 에 에이전트가 들어 있다)
+#   서비스 계정이 아직 없어도 만들 수 있다. k8s 레포가 같은 이름으로 만들면 바로 적용된다
+#
+resource "aws_eks_pod_identity_association" "external_secrets" {
+  cluster_name    = aws_eks_cluster.this.name
+  namespace       = local.external_secrets.namespace
+  service_account = local.external_secrets.service_account
+  role_arn        = aws_iam_role.external_secrets.arn
+}

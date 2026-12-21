@@ -52,3 +52,59 @@ resource "azapi_resource_action" "mysql_admin" {
     "properties.value" = tostring(local.mysql.admin.password_version)
   }
 }
+
+#
+# External Secrets 가 비밀을 읽는다 (읽기만, 쓰기 · 삭제는 없음)
+#
+resource "azurerm_key_vault_access_policy" "external_secrets" {
+  key_vault_id = azurerm_key_vault.this.id
+  tenant_id    = local.key_vault.tenant_id
+  object_id    = azurerm_user_assigned_identity.external_secrets.principal_id
+
+  secret_permissions = ["Get", "List"]
+}
+
+#
+# 앱 접속 정보 (데이터베이스마다)
+#   mysql-admin 과 같은 방식: 관리 API 로 쓰기만 하고, 비밀번호는 state 와 plan 에 남지 않는다
+#
+ephemeral "random_password" "app" {
+  for_each = local.mysql.databases
+
+  length  = 32
+  special = false # 접속 문자열에 넣을 때 이스케이프가 필요 없게 한다
+
+  min_upper   = 1
+  min_lower   = 1
+  min_numeric = 1
+}
+
+resource "azapi_resource_action" "app" {
+  for_each = local.mysql.databases
+
+  type        = "Microsoft.KeyVault/vaults/secrets@2023-07-01"
+  resource_id = "${azurerm_key_vault.this.id}/secrets/${local.key_vault.secret.app[each.key]}"
+  method      = "PUT"
+
+  body = {
+    properties = {
+      contentType = "application/json"
+    }
+  }
+
+  sensitive_body = {
+    properties = {
+      value = jsonencode({
+        host     = azurerm_mysql_flexible_server.this.fqdn
+        port     = 3306
+        database = each.value
+        username = each.value
+        password = ephemeral.random_password.app[each.key].result
+      })
+    }
+  }
+
+  sensitive_body_version = {
+    "properties.value" = tostring(local.mysql.app.password_version)
+  }
+}

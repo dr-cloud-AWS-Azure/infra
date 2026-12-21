@@ -27,3 +27,13 @@ output "rds" {
     secret_arn = one(aws_db_instance.this.master_user_secret[*].secret_arn)
   }
 }
+
+# k8s 레포의 External Secrets 설정에 넣는 값
+output "external_secrets" {
+  value = {
+    role_arn        = aws_iam_role.external_secrets.arn
+    namespace       = local.external_secrets.namespace
+    service_account = local.external_secrets.service_account
+    secrets         = { for k, s in aws_secretsmanager_secret.app : k => s.name }
+  }
+}

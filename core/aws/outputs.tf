@@ -9,3 +9,7 @@ output "platform_eks" {
 output "platform_rds" {
   value = module.platform.rds
 }
+
+output "platform_external_secrets" {
+  value = module.platform.external_secrets
+}

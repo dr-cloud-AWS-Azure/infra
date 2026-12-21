@@ -102,3 +102,27 @@ data "aws_iam_policy_document" "helm" {
     resources = [aws_eks_cluster.this.arn]
   }
 }
+
+# EKS Pod Identity 가 역할을 넘겨준다
+data "aws_iam_policy_document" "external_secrets_assume_role" {
+  statement {
+    actions = ["sts:AssumeRole", "sts:TagSession"]
+    effect  = "Allow"
+
+    principals {
+      type        = "Service"
+      identifiers = ["pods.eks.amazonaws.com"]
+    }
+  }
+}
+
+# External Secrets: k8s 용 비밀만 읽는다
+data "aws_iam_policy_document" "external_secrets" {
+  statement {
+    actions = [
+      "secretsmanager:GetSecretValue",
+      "secretsmanager:DescribeSecret",
+    ]
+    resources = ["arn:aws:secretsmanager:${local.region}:${local.account_id}:secret:${local.external_secrets.secret_prefix}*"]
+  }
+}

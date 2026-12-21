@@ -44,3 +44,15 @@ output "private_dns_zone" {
     }
   }
 }
+
+# k8s 레포의 External Secrets 설정에 넣는 값
+output "external_secrets" {
+  value = {
+    client_id       = azurerm_user_assigned_identity.external_secrets.client_id
+    tenant_id       = azurerm_user_assigned_identity.external_secrets.tenant_id
+    namespace       = local.external_secrets.namespace
+    service_account = local.external_secrets.service_account
+    key_vault_uri   = azurerm_key_vault.this.vault_uri
+    secrets         = local.key_vault.secret.app
+  }
+}

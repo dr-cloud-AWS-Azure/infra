@@ -56,3 +56,22 @@ resource "aws_iam_role_policy" "helm" {
   role   = aws_iam_role.helm.id
   policy = data.aws_iam_policy_document.helm.json
 }
+
+#
+# External Secrets 역할 (EKS Pod Identity 로 파드에 준다)
+#
+resource "aws_iam_role" "external_secrets" {
+  name = "${local.namespace}-iamrole-${local.iamrole.external_secrets.name}"
+
+  assume_role_policy = local.iamrole.external_secrets.assume_role_policy
+
+  tags = {
+    Name = "${local.namespace}-iamrole-${local.iamrole.external_secrets.name}"
+  }
+}
+
+resource "aws_iam_role_policy" "external_secrets" {
+  name   = "secretsmanager-read"
+  role   = aws_iam_role.external_secrets.id
+  policy = data.aws_iam_policy_document.external_secrets.json
+}
