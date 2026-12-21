@@ -8,6 +8,9 @@ output "eks" {
     cluster_security_group_id = aws_eks_cluster.this.vpc_config[0].cluster_security_group_id
 
     node_role_arn = aws_iam_role.eks_node.arn
+
+    # bootstrap-argocd/aws 가 이 CodeBuild 프로젝트로 helm 을 실행한다
+    helm_project = aws_codebuild_project.helm.name
   }
 }
 

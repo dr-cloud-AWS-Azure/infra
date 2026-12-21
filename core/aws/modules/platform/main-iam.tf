@@ -37,3 +37,22 @@ resource "aws_iam_role_policy_attachment" "eks_node" {
   role       = aws_iam_role.eks_node.name
   policy_arn = each.value
 }
+
+#
+# helm 실행기 역할 (CodeBuild). 클러스터 관리자 권한은 EKS access entry 로 받는다
+#
+resource "aws_iam_role" "helm" {
+  name = "${local.namespace}-iamrole-${local.iamrole.helm.name}"
+
+  assume_role_policy = local.iamrole.helm.assume_role_policy
+
+  tags = {
+    Name = "${local.namespace}-iamrole-${local.iamrole.helm.name}"
+  }
+}
+
+resource "aws_iam_role_policy" "helm" {
+  name   = "codebuild-vpc"
+  role   = aws_iam_role.helm.id
+  policy = data.aws_iam_policy_document.helm.json
+}

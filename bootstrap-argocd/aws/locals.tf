@@ -22,6 +22,15 @@ locals {
     name = "${local.namespace}-eks-main"
   }
 
+  # core/aws 의 helm 실행기 (비공개 클러스터 안에서 helm 을 실행하는 CodeBuild)
+  helm = {
+    project = "${local.namespace}-cb-eks-helm"
+
+    # 빌드 안에서 내려받는 helm. 체크섬은 https://get.helm.sh/helm-<버전>-linux-amd64.tar.gz.sha256sum
+    version = "v3.22.2"
+    sha256  = "ceb5ab7ba9f8e973a79c23fe68b5932dbf4f943cb2de0679aaf54e68794a9ffd"
+  }
+
   argocd = {
     namespace  = "argocd"
     repository = "https://argoproj.github.io/argo-helm"

@@ -5,6 +5,10 @@ variable "namespace" {
 #
 # eks variables
 #
+variable "eks_vpc_id" {
+  type = string
+}
+
 variable "eks_subnet_ids" {
   type = list(string)
 }

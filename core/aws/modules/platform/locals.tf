@@ -13,8 +13,9 @@ locals {
     subnet_ids   = var.eks_subnet_ids
     service_cidr = var.eks_service_cidr
 
-    # GitHub Actions(bootstrap-argocd/aws)가 helm 으로 접속하므로 공개 엔드포인트가 필요하다. 접근은 IAM 인증과 access entry 로 막는다
-    endpoint_public_access  = true
+    # 비공개 클러스터: API 서버는 VPC 안에서만 접속할 수 있다
+    #   GitHub Actions 는 클러스터에 직접 접속하지 않고, VPC 안의 CodeBuild(helm 실행기)를 거친다
+    endpoint_public_access  = false
     endpoint_private_access = true
 
     # 표준 지원이 끝난 버전을 계속 사용할 때 부과되는 연장 지원 요금을 피한다
@@ -34,7 +35,26 @@ locals {
       bootstrap_cluster_creator_admin_permissions = false
     }
 
-    access = var.eks_access
+    access = merge(var.eks_access, {
+      # helm 실행기 (CodeBuild)
+      "role/${local.namespace}-iamrole-${local.iamrole.helm.name}" = "AmazonEKSClusterAdminPolicy"
+    })
+  }
+
+  #
+  # helm 실행기
+  #   비공개 EKS 에 helm 을 실행하는 CodeBuild 프로젝트. AKS 의 az aks command invoke 와 같은 역할이다
+  #   bootstrap-argocd/aws 가 빌드를 시작하며 실행할 helm 명령과 values 를 넘긴다 (평소에는 비용이 없다)
+  #
+  helm = {
+    name = "eks-helm"
+
+    vpc_id     = var.eks_vpc_id
+    subnet_ids = var.eks_subnet_ids
+
+    image        = "aws/codebuild/amazonlinux-x86_64-standard:5.0"
+    compute_type = "BUILD_GENERAL1_SMALL"
+    timeout      = 30 # 분
   }
 
   iamrole = {
@@ -43,6 +63,12 @@ locals {
 
       assume_role_policy = data.aws_iam_policy_document.eks_cluster_assume_role.json
       policy_arns        = { for k, p in data.aws_iam_policy.eks_cluster : k => p.arn }
+    }
+
+    helm = {
+      name = "eks-helm"
+
+      assume_role_policy = data.aws_iam_policy_document.helm_assume_role.json
     }
 
     eks_node = {

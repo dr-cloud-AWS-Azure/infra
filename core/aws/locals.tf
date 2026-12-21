@@ -22,14 +22,10 @@ locals {
     # EKS 접근 권한 (계정 ID 를 뺀 IAM 주체 경로 = EKS 접근 정책)
     eks = {
       access = {
-        # CI apply 역할: bootstrap-argocd/aws 가 helm 으로 Argo CD 를 설치한다
-        "role/${local.namespace}-iamrole-github-actions-apply" = "AmazonEKSClusterAdminPolicy"
-
-        # CI plan 역할: bootstrap-argocd/aws plan 이 helm 릴리스(Secret)를 읽는다. 바꾸지는 못한다
-        "role/${local.namespace}-iamrole-github-actions-plan" = "AmazonEKSAdminViewPolicy"
-
-        # 팀장 로컬 kubectl
+        # 팀장. 비공개 클러스터라 kubectl 은 VPC 안에서만 된다. 콘솔에서 리소스를 보는 데 쓴다
         "user/kdt18" = "AmazonEKSClusterAdminPolicy"
+
+        # CI 역할은 클러스터에 직접 접속하지 않는다. helm 은 platform 모듈의 helm 실행기(CodeBuild)가 실행한다
       }
     }
 

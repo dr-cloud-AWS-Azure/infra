@@ -12,6 +12,7 @@ module "platform" {
   source    = "./modules/platform"
   namespace = local.namespace
 
+  eks_vpc_id       = module.network.vpc.id
   eks_subnet_ids   = [module.network.subnet["private-a"].id, module.network.subnet["private-c"].id]
   eks_service_cidr = module.network.kubernetes.service_cidr
   eks_access       = local.infra.eks.access
