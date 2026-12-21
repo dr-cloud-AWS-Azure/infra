@@ -19,6 +19,20 @@ locals {
 
   # 다른 스택이 만든 것
   infra = {
+    # EKS 접근 권한 (계정 ID 를 뺀 IAM 주체 경로 = EKS 접근 정책)
+    eks = {
+      access = {
+        # CI apply 역할: bootstrap-argocd/aws 가 helm 으로 Argo CD 를 설치한다
+        "role/${local.namespace}-iamrole-github-actions-apply" = "AmazonEKSClusterAdminPolicy"
+
+        # CI plan 역할: bootstrap-argocd/aws plan 이 helm 릴리스(Secret)를 읽는다. 바꾸지는 못한다
+        "role/${local.namespace}-iamrole-github-actions-plan" = "AmazonEKSAdminViewPolicy"
+
+        # 팀장 로컬 kubectl
+        "user/kdt18" = "AmazonEKSClusterAdminPolicy"
+      }
+    }
+
     # core/azure network 모듈의 MySQL 서브넷 대역
     azure = {
       mysql_cidr = "172.20.4.0/24"

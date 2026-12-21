@@ -1,6 +1,58 @@
 locals {
   namespace = var.namespace
 
+  account_id = data.aws_caller_identity.current.account_id
+  region     = data.aws_region.current.region
+
+  eks = {
+    name = "main"
+
+    # AKS(1.36)와 같은 마이너 버전. 앱 매니페스트를 두 클러스터에 그대로 쓴다
+    version = "1.36"
+
+    subnet_ids   = var.eks_subnet_ids
+    service_cidr = var.eks_service_cidr
+
+    # GitHub Actions(bootstrap-argocd/aws)가 helm 으로 접속하므로 공개 엔드포인트가 필요하다. 접근은 IAM 인증과 access entry 로 막는다
+    endpoint_public_access  = true
+    endpoint_private_access = true
+
+    # 표준 지원이 끝난 버전을 계속 사용할 때 부과되는 연장 지원 요금을 피한다
+    upgrade_support_type = "STANDARD"
+
+    compute_config = {
+      node_pools = ["general-purpose", "system"]
+    }
+
+    # Gateway API CRD 를 EKS 가 설치 · 관리한다(Managed). 장애 때 Gateway(ALB)를 만들려면 필요하다
+    gateway_api_crds_managed = true
+
+    access_config = {
+      authentication_mode = "API"
+
+      # 클러스터를 만든 주체(CI apply 역할)에게 자동으로 관리자 권한을 주지 않는다. 아래 목록으로만 준다
+      bootstrap_cluster_creator_admin_permissions = false
+    }
+
+    access = var.eks_access
+  }
+
+  iamrole = {
+    eks_cluster = {
+      name = "eks-cluster"
+
+      assume_role_policy = data.aws_iam_policy_document.eks_cluster_assume_role.json
+      policy_arns        = { for k, p in data.aws_iam_policy.eks_cluster : k => p.arn }
+    }
+
+    eks_node = {
+      name = "eks-node"
+
+      assume_role_policy = data.aws_iam_policy_document.eks_node_assume_role.json
+      policy_arns        = { for k, p in data.aws_iam_policy.eks_node : k => p.arn }
+    }
+  }
+
   rds = {
     name = "main"
 
