@@ -80,25 +80,61 @@ resource "azurerm_local_network_gateway" "this" {
   tags = local.tags
 }
 
-resource "azurerm_virtual_network_gateway_connection" "this" {
+# 연결은 azapi 로 만든다
+#   azurerm 은 plan 때마다 암호 키를 따로 조회하는데, CI 의 읽기 전용(Reader) ID 로는 이 조회가 실패한다
+#   azapi 는 연결 정보만 읽고, 암호 키는 sensitive_body 로 보내서 plan 출력과 비교에 나오지 않는다
+resource "azapi_resource" "connection" {
   for_each = local.tunnel
 
-  name                = "${local.namespace}-cn-aws-${each.key}"
-  resource_group_name = data.azurerm_resource_group.this.name
-  location            = data.azurerm_resource_group.this.location
+  type      = "Microsoft.Network/connections@2026-03-01"
+  name      = "${local.namespace}-cn-aws-${each.key}"
+  parent_id = data.azurerm_resource_group.this.id
+  location  = data.azurerm_resource_group.this.location
 
-  type                       = "IPsec"
-  connection_protocol        = "IKEv2"
-  virtual_network_gateway_id = azurerm_virtual_network_gateway.this.id
-  local_network_gateway_id   = azurerm_local_network_gateway.this[each.key].id
-  shared_key                 = local.aws_tunnel[each.key].shared_key
+  # API 스키마는 게이트웨이 전체 정보를 요구하지만 실제로는 id 만 넘기면 된다
+  schema_validation_enabled = false
 
-  bgp_enabled = true
+  body = {
+    properties = {
+      connectionType     = "IPsec"
+      connectionProtocol = "IKEv2"
+      enableBgp          = true
 
-  custom_bgp_addresses {
-    primary   = cidrhost(each.value.inside_cidr, 2)
-    secondary = each.value.standby_bgp_ip
+      virtualNetworkGateway1 = {
+        id = azurerm_virtual_network_gateway.this.id
+      }
+
+      localNetworkGateway2 = {
+        id = azurerm_local_network_gateway.this[each.key].id
+      }
+
+      # 게이트웨이 인스턴스마다 이 터널에서 쓸 BGP 주소
+      gatewayCustomBgpIpAddresses = [{
+        ipConfigurationId  = "${azurerm_virtual_network_gateway.this.id}/ipConfigurations/instance-1"
+        customBgpIpAddress = cidrhost(each.value.inside_cidr, 2)
+        }, {
+        ipConfigurationId  = "${azurerm_virtual_network_gateway.this.id}/ipConfigurations/instance-2"
+        customBgpIpAddress = each.value.standby_bgp_ip
+      }]
+    }
+  }
+
+  sensitive_body = {
+    properties = {
+      sharedKey = local.aws_tunnel[each.key].shared_key
+    }
   }
 
   tags = local.tags
+}
+
+# 처음에 azurerm 으로 만든 연결을 그대로 넘겨받는다 (다시 만들지 않는다)
+moved {
+  from = azurerm_virtual_network_gateway_connection.this["1"]
+  to   = azapi_resource.connection["1"]
+}
+
+moved {
+  from = azurerm_virtual_network_gateway_connection.this["2"]
+  to   = azapi_resource.connection["2"]
 }

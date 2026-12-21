@@ -11,6 +11,13 @@ data "azurerm_subnet" "gateway" {
   resource_group_name  = data.azurerm_resource_group.this.name
 }
 
+# MySQL 의 사설 IP. IP 가 바뀌면 다음 apply 때 Route 53 레코드도 따라 바뀐다
+data "azurerm_private_dns_a_record" "mysql" {
+  name                = local.infra.azure.mysql_name
+  zone_name           = local.infra.azure.mysql_dns_zone
+  resource_group_name = data.azurerm_resource_group.this.name
+}
+
 #
 # core/aws 가 만든 것
 #

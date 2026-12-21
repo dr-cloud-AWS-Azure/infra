@@ -24,6 +24,10 @@ locals {
     azure = {
       vnet_name   = "${local.namespace}-vnet-main"
       subnet_name = "GatewaySubnet"
+
+      # 복제 원본 MySQL. 사설 DNS 영역에 core/azure 가 만든 A 레코드가 있다
+      mysql_name     = "${local.namespace}-mysql-main"
+      mysql_dns_zone = "${local.org}-${local.project}.private.mysql.database.azure.com"
     }
 
     aws = {
