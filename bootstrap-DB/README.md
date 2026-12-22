@@ -1,9 +1,37 @@
 # bootstrap-DB
 
-Azure Database for MySQL(원본) → Amazon RDS(DR 복제본) 의 binlog 복제를 묶는 일회성 스크립트를 둔다.
-Terraform 리소스로 만들 수 없는 단계라 CI(infra check · plan · deploy) 대상이 아니다.
+Azure Database for MySQL(원본) → Amazon RDS(DR 복제본) 의 binlog 복제를 거는 일회성 스크립트를 둔다.
+SQL 을 실행하는 단계라 Terraform 리소스로 만들지 않고, CI(infra check · plan · deploy) 대상도 아니다.
 
-할 일:
-- Azure MySQL: 복제용 사용자, binlog 설정 확인
-- RDS: `mysql.rds_set_external_master` (TLS), `mysql.rds_start_replication`
-- 복제 상태 확인 (`SHOW REPLICA STATUS`)
+## 구성
+
+| 무엇 | 어디 |
+| --- | --- |
+| 스크립트 (connect · status · reset) | `scripts/replication.sh` |
+| CodeBuild 실행 · 로그 출력 | `scripts/run.sh` |
+| 수동 실행 워크플로 | `.github/workflows/db.replication.yml` |
+| 실행기 CodeBuild `failover-dr-cb-db-ops`, 복제 계정 비밀번호 `failover-dr/ops/mysql-repl` | core/aws (Terraform) |
+| Azure 관리자 · 앱 비밀번호 사본 `failover-dr/ops/azure-*` | core/azure (Terraform, Key Vault 와 같은 값) |
+
+GitHub Actions 러너는 비공개 RDS · Azure MySQL 에 닿지 않는다. SQL 은 VPC 사설 서브넷의 CodeBuild 에서 돈다.
+CodeBuild 는 RDS 와, VPN 너머 Azure MySQL(Route 53 비공개 영역이 172.20.4.4 로 풀어 준다) 둘 다 닿는다.
+
+## connect 순서
+
+1. 확인: 두 DB 접속, RDS 에 복제 · petclinic 데이터베이스가 없는지
+2. Azure 계정: 복제 계정 `repl` (REQUIRE SSL), 앱 계정 `petclinic` · `petclinic_dev`
+3. 덤프: `mysqldump --single-transaction --source-data=2` (시작 순간만 쓰기를 잠깐 잠그고 binlog 위치를 남긴다)
+4. RDS 로 넣기
+5. RDS 앱 계정 `petclinic` (Secrets Manager `failover-dr/k8s/petclinic-db-prod` 비밀번호)
+6. `mysql.rds_set_external_source(..., ssl_encryption=1)` → `mysql.rds_start_replication`
+7. 확인: 복제 스레드 Yes, Azure 에 쓴 테스트 행이 RDS 에 보이는지
+
+## 실행
+
+GitHub Actions → db replication → mode 선택 (connect · reset 은 confirm 에 mode 를 한 번 더 적는다).
+로컬에서는 쓰기 권한 AWS 로그인 후 `MODE=status bash bootstrap-DB/scripts/run.sh`.
+
+## 되돌리기
+
+`reset`: RDS 복제를 끊고(`rds_stop_replication`, `rds_reset_external_source`) RDS 의 petclinic 데이터베이스 · 앱 계정을 지운다.
+Azure 쪽 계정은 그대로 둔다.

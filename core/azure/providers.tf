@@ -16,6 +16,11 @@ terraform {
       source  = "hashicorp/random"
       version = "~> 3.7"
     }
+    # MySQL 비밀번호 사본을 AWS Secrets Manager 에 쓴다 (AWS 의 DB 작업 CodeBuild 는 Key Vault 를 읽을 수 없다)
+    aws = {
+      source  = "hashicorp/aws"
+      version = "~> 6.0"
+    }
   }
 
   # bucket · region 은 CI 가 -backend-config 로 넘긴다 (README 3. state)
@@ -34,3 +39,11 @@ provider "azurerm" {
 }
 
 provider "azapi" {}
+
+provider "aws" {
+  region = local.aws_region
+
+  default_tags {
+    tags = local.tags
+  }
+}

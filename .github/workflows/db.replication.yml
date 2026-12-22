@@ -1,0 +1,62 @@
+name: db replication
+
+# Azure MySQL → RDS 복제를 걸거나(connect) 상태를 보거나(status) 되돌린다(reset)
+#   Terraform 으로 할 수 없는 일회성 SQL 이라 수동으로만 실행한다 (bootstrap-DB/README.md)
+#   SQL 은 VPC 안 CodeBuild(core/aws 의 DB 작업 실행기)에서 돈다. 이 러너는 빌드를 시작하고 로그를 보여 준다
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "status: 상태 / connect: 복제 걸기 / reset: RDS 복제 끊고 데이터 지우기"
+        type: choice
+        default: status
+        options:
+          - status
+          - connect
+          - reset
+      confirm:
+        description: "connect · reset 일 때 고른 mode 를 그대로 한 번 더 적는다"
+        type: string
+        default: ""
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: db-replication
+  cancel-in-progress: false
+
+jobs:
+  run:
+    name: ${{ inputs.mode }}
+    runs-on: ubuntu-latest
+
+    # 쓰기 권한이 있는 역할. main 브랜치에서만 실행된다
+    environment: apply
+
+    steps:
+      - name: Confirm
+        if: inputs.mode != 'status'
+        env:
+          MODE: ${{ inputs.mode }}
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          if [ "$CONFIRM" != "$MODE" ]; then
+            echo "::error::confirm 에 '$MODE' 를 적어야 실행한다"
+            exit 1
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Configure AWS Credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Run
+        env:
+          MODE: ${{ inputs.mode }}
+        run: bash bootstrap-DB/scripts/run.sh

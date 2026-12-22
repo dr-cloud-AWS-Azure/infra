@@ -28,6 +28,14 @@ output "rds" {
   }
 }
 
+# bootstrap-DB 가 쓰는 값
+output "db_ops" {
+  value = {
+    project     = aws_codebuild_project.db_ops.name
+    repl_secret = aws_secretsmanager_secret.repl.name
+  }
+}
+
 # k8s 레포의 External Secrets 설정에 넣는 값
 output "external_secrets" {
   value = {

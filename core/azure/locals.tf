@@ -13,6 +13,9 @@ locals {
   # tflint-ignore: terraform_unused_declarations
   azure_location = "koreacentral"
 
+  # 비밀번호 사본을 넣을 AWS Secrets Manager 리전 (DB 작업 CodeBuild 가 읽는다)
+  aws_region = "ap-northeast-2"
+
   # AWS 는 provider default_tags 로 자동으로 붙는다. Azure 리소스는 tags = local.tags 를 직접 넣는다
   tags = {
     Organization = local.org
