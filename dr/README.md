@@ -29,14 +29,15 @@ environment `dr` (승인자 goungbast251, main 만) 이 붙은 job 은 승인해
 | --- | --- | --- |
 | failover | declare (B1) | 장애 확인, 전환 결정 |
 | failover | smoke (B6) | k8s PR 병합 (AWS 앱 기동 · Gateway 켜기 · Azure 앱 0) |
-| failback prepare | approve | Azure 정상화 확인 (C1) |
+| failback fence | approve | Azure 가 살아남. AKS 앱 0 · MySQL 중지로 다시 막는다 |
+| failback prepare | approve | Azure 정상화 확인 (C1). 펜싱 기록 · AKS 앱 0 이 아니면 멈춘다 |
 | failback cutover | approve (C7) | AWS 앱 0 PR 병합 (다운타임 시작) |
 | failback restore | aks-smoke (C8) | Azure 앱 다시 켜기 PR 병합 |
 | failback rearm | approve (D) | C8 · C9 끝 |
 
 ## 복귀 순서
 
-`prepare` → `status`(지연 0 이 15분 이상 될 때까지 반복) → `read-only` PR 병합 → `verify` → `cutover` → `restore` → DNS → `standby` PR 병합 → `rearm`
+(전환 때 펜싱이 안 됐으면 Azure 가 살아나는 즉시 `fence`) → `prepare` → `status`(지연 0 이 15분 이상 될 때까지 반복) → `read-only` PR 병합 → `verify` → `cutover` → `restore` → DNS → `standby` PR 병합 → `rearm`
 
 ## GitHub 설정 (infra 레포)
 
@@ -50,5 +51,8 @@ environment `dr` (승인자 goungbast251, main 만) 이 붙은 job 은 승인해
 
 ## 주의
 
-- RDS `read_only` 는 core/aws 파라미터 그룹(=1)이 관리한다. DR 중(전환 ~ cutover)에 core/aws 를 apply 하면 RDS 가 다시 읽기 전용이 된다. DR 중에는 infra main 병합을 멈춘다
-- 기준점(P0 · P1)은 bootstrap-DB 가 저장하고 다음 단계가 읽는다. 실행 기록(job summary)에도 남긴다
+- DR 중에는 infra main 병합을 멈춘다 (core/aws 가 SSM `state` 를 읽어 read_only 를 맞추지만, 다른 변경이 섞이지 않게)
+- 상태는 SSM Parameter Store `/failover-dr/dr/` 아래에 둔다
+  - `fenced`: 전환 때 Azure 를 막았는지 (워크플로가 쓴다). `false` 면 Azure 가 살아날 때 두 DB 가 갈라질 수 있다 → `fence` 단계
+  - `state` (azure-primary · aws-primary), `p0` · `p1` · `last-received`: bootstrap-DB 가 쓴다. core/aws 가 `state` 를 읽어 RDS read_only 를 정한다
+- Azure 쪽에만 있는 쓰기(펜싱 전 · 펜싱 실패 중)는 prepare 의 reverse-start 가 `last-received` 와 Azure binlog 끝을 비교해 찾는다. 다르면 멈추고 승인자가 버릴지 넣을지 정한다

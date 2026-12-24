@@ -3,13 +3,14 @@ name: dr failback
 # AWS(DR)에서 기존 Azure MySQL · AKS 로 되돌린다. 런북 C · D (DR 전환·복귀 런북) 를 단계(phase)별로 실행한다
 #   역복제 Catch-up 은 몇 시간 걸릴 수 있어 한 번에 돌리지 않고, 단계마다 따로 실행한다
 #
-#   prepare ─▶ status ─▶ read-only ─▶ verify ─▶ cutover ─▶ restore ─▶ standby ─▶ rearm
-#   C1~C3       C4        C5 (PR)      C6         C7 (승인·PR)  C8 (PR·승인)  C9 (PR)     D (승인)
+#   (fence) ─▶ prepare ─▶ status ─▶ read-only ─▶ verify ─▶ cutover ─▶ restore ─▶ standby ─▶ rearm
+#   재차단      C1~C3       C4        C5 (PR)      C6         C7 (승인·PR)  C8 (PR·승인)  C9 (PR)     D (승인)
 #
 # - status · verify 는 읽기만 한다. 여러 번 돌려도 된다
 # - prepare · cutover · rearm 은 environment `dr` 승인 뒤 DB 를 바꾼다
 # - 앱 설정(replicas · Gateway · READ_ONLY)은 k8s PR 로 바꾼다. 병합 = 운영 반영이라 사람이 병합한다
 # - 원칙: 쓰기 DB 를 둘로 만들지 않는다. 한쪽 read_only 를 먼저 걸고 다른 쪽을 연다
+# - fence: 전환(B2) 때 Azure 를 막지 못했으면, Azure 가 살아나는 즉시 이것부터 돌린다 (AKS 앱 0 · MySQL 중지)
 on:
   workflow_dispatch:
     inputs:
@@ -17,6 +18,7 @@ on:
         description: "실행할 단계 (런북 C · D 순서)"
         type: choice
         options:
+          - fence
           - prepare
           - status
           - read-only
@@ -70,11 +72,50 @@ jobs:
   # 승인 대기. DB 를 바꾸는 단계만 거친다
   approve:
     needs: check
-    if: contains(fromJSON('["prepare","cutover","rearm"]'), inputs.phase)
+    if: contains(fromJSON('["fence","prepare","cutover","rearm"]'), inputs.phase)
     runs-on: ubuntu-latest
     environment: dr
     steps:
       - run: echo "| 승인 ($PHASE) | $(date -u +%FT%TZ) | 승인됨 |" >> "$GITHUB_STEP_SUMMARY"
+
+  # 재차단: Azure 가 살아난 직후 Azure 쪽 쓰기를 막는다
+  #   k8s 의 azure-prod replicas 0 (전환 PR) 이 Argo CD 에 반영되기 전 틈이 있어 직접 내리고, MySQL 도 멈춘다
+  #   AKS 앱을 kubectl 로 0 으로 하면 Argo CD 가 Git 값(0)과 같아 되살리지 않는다. 전환 PR 이 병합돼 있어야 한다
+  fence:
+    needs: approve
+    if: inputs.phase == 'fence'
+    runs-on: ubuntu-latest
+    environment: apply
+    steps:
+      - name: Azure Login (OIDC)
+        uses: azure/login@v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Fence Azure
+        env:
+          AKS: ${{ vars.AKS_CLUSTER_NAME }}
+          RG: ${{ vars.AKS_RESOURCE_GROUP }}
+        run: |
+          az aks command invoke -n "$AKS" -g "$RG" -o tsv --query logs --command '
+            kubectl -n prod-petclinic scale deploy --all --replicas=0
+            kubectl -n prod-petclinic get pods' || echo "::warning::AKS 에 닿지 않는다"
+          state=$(az mysql flexible-server show -g "$RG" -n "$NAMESPACE-mysql-main" --query state -o tsv)
+          [ "$state" = Stopped ] || az mysql flexible-server stop -g "$RG" -n "$NAMESPACE-mysql-main"
+          echo "| 재차단 (AKS 앱 0, Azure MySQL 중지) | $(date -u +%FT%TZ) | 완료 |" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Configure AWS Credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Record Fence
+        run: |
+          aws ssm put-parameter --name "/$NAMESPACE/dr/fenced" --type String --overwrite \
+            --value "true $(date -u +%FT%TZ) run ${{ github.run_id }} (failback fence)" > /dev/null
 
   # ── DB 단계 ── bootstrap-DB 의 모드를 VPC 안 CodeBuild 에서 돌린다
   #   prepare : C1 Azure MySQL 켜기(앱은 0 그대로) · 꼬리 데이터 확인, C2 RDS 스냅샷, C3 P0 부터 역복제 시작
@@ -105,6 +146,23 @@ jobs:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      # C1 앞: 펜싱이 확인돼야 하고, AKS 앱이 0 이어야 Azure MySQL 을 켠다 (켜자마자 Azure 앱이 쓰면 두 DB 가 갈라진다)
+      #   Azure 쪽에만 있는 쓰기(꼬리 데이터)는 bootstrap-DB reverse-start 가 /last-received 와 비교해 멈춘다
+      - name: Check Fence
+        if: inputs.phase == 'prepare'
+        env:
+          AKS: ${{ vars.AKS_CLUSTER_NAME }}
+          RG: ${{ vars.AKS_RESOURCE_GROUP }}
+        run: |
+          fenced=$(aws ssm get-parameter --name "/$NAMESPACE/dr/fenced" --query Parameter.Value --output text 2>/dev/null || echo "unknown")
+          echo "펜싱 기록: $fenced"
+          [[ $fenced == true* ]] || { echo "::error::펜싱이 확인되지 않았다. phase=fence 를 먼저 돌린다"; exit 1; }
+          pods=$(az aks command invoke -n "$AKS" -g "$RG" -o tsv --query logs \
+            --command 'kubectl -n prod-petclinic get pods -l "tier in (web,was)" --no-headers | wc -l')
+          echo "AKS 앱 파드: $pods"
+          [ "$(echo "$pods" | tr -dc 0-9)" = 0 ] || { echo "::error::AKS 앱이 떠 있다. phase=fence 를 먼저 돌린다"; exit 1; }
+          echo "| C1 앞 펜싱 확인 | $(date -u +%FT%TZ) | 펜싱됨, AKS 앱 0 |" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Start Azure MySQL
         if: inputs.phase == 'prepare'

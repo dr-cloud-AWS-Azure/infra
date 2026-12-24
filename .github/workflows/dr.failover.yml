@@ -91,18 +91,41 @@ jobs:
           RG: ${{ vars.AKS_RESOURCE_GROUP }}
         run: |
           start=$(date -u +%FT%TZ)
+          fenced=false
           if [ "$FENCE" = skip ]; then
-            result="건너뜀 (Azure 에 닿지 않음). 복귀 전까지 Azure 앱 · DB 를 올리지 않는다"
+            result="건너뜀 (Azure 에 닿지 않음)"
           elif [ "$LOGIN" != success ]; then
-            result="Azure 로그인 실패. 복귀 전까지 Azure 앱 · DB 를 올리지 않는다"
+            result="Azure 로그인 실패"
           elif timeout 15m az mysql flexible-server stop -g "$RG" -n "$NAMESPACE-mysql-main"; then
-            result="Azure MySQL 중지"
+            result="Azure MySQL 중지"; fenced=true
           else
-            result="Azure MySQL 중지 실패. 복귀 전까지 Azure 앱 · DB 를 올리지 않는다"
+            result="Azure MySQL 중지 실패"
           fi
-          echo "::notice::$result"
+          if [ "$fenced" = true ]; then
+            echo "::notice::$result"
+          else
+            # 펜싱이 안 된 채 넘어간다. Azure 가 살아나면 Azure 앱이 Azure MySQL 에 쓸 수 있어 두 DB 가 갈라진다
+            #   → failback fence 단계로 다시 막고, prepare 가 Azure 쪽에만 있는 쓰기(꼬리 데이터)를 확인한다
+            echo "::warning::펜싱 안 됨: $result. Azure 가 살아나면 dr failback 의 fence 단계로 바로 막는다"
+            result="$result → 펜싱 안 됨, Azure 복구 즉시 failback fence 실행"
+          fi
+          echo "fenced=$fenced" >> "$GITHUB_OUTPUT"
           echo "result=$result" >> "$GITHUB_OUTPUT"
           echo "| B2 Azure 쓰기 펜싱 | $start | $result |" >> "$GITHUB_STEP_SUMMARY"
+
+      # 펜싱 결과를 남긴다. failback prepare 가 읽어 펜싱이 안 됐으면 멈춘다
+      - name: Configure AWS Credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Record Fence
+        env:
+          FENCED: ${{ steps.fence.outputs.fenced }}
+        run: |
+          aws ssm put-parameter --name "/$NAMESPACE/dr/fenced" --type String --overwrite \
+            --value "$FENCED $(date -u +%FT%TZ) run ${{ github.run_id }}" > /dev/null
 
   # B3 · B4. RDS 복제 종료, 기준점 P0 기록, 스냅샷, read_only=0 (bootstrap-DB promote 모드)
   promote-rds:
