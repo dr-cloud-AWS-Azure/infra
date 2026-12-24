@@ -56,3 +56,23 @@ output "external_secrets" {
     secrets         = local.key_vault.secret.app
   }
 }
+
+# k8s 레포의 ALB Controller · Gateway 설정에 넣는 값
+output "agc" {
+  value = {
+    id = azurerm_application_load_balancer.this.id
+
+    frontend = {
+      for k, v in azurerm_application_load_balancer_frontend.this : k => {
+        name = v.name
+        fqdn = v.fully_qualified_domain_name
+      }
+    }
+
+    alb_controller = {
+      client_id       = azurerm_user_assigned_identity.alb_controller.client_id
+      namespace       = local.alb_controller.namespace
+      service_account = local.alb_controller.service_account
+    }
+  }
+}

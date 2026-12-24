@@ -99,6 +99,37 @@ locals {
     oidc_issuer_url = azapi_resource.aks.output.oidc_issuer_url
   }
 
+  #
+  # Application Gateway for Containers (AKS 앞단 L7 로드밸런서, prod 외부 입구)
+  #   AGC · Frontend · 서브넷 연결은 Terraform 이 만들고(BYO), k8s 레포의 ALB Controller(Argo CD addon)가
+  #   Gateway · HTTPRoute 를 보고 AGC 설정을 바꾼다. dev 는 외부에 내지 않아 Frontend 는 prod 하나다
+  #
+  agc = {
+    name = "main"
+
+    subnet_id = var.agc_subnet_id
+
+    frontend = {
+      prod = { name = "prod" }
+    }
+  }
+
+  #
+  # ALB Controller (k8s 레포 addon)
+  #   AKS 워크로드 ID: 이 서비스 계정의 토큰으로 관리 ID 에 로그인해 AGC 를 설정한다
+  #   k8s 레포의 차트 값 albController.podIdentity.clientID 에 이 관리 ID 의 client_id 를 넣는다
+  #
+  alb_controller = {
+    name = "alb-controller"
+
+    namespace       = "azure-alb-system"
+    service_account = "alb-controller-sa"
+    oidc_issuer_url = azapi_resource.aks.output.oidc_issuer_url
+
+    # AKS 가 노드 · 로드밸런서를 두는 노드 리소스 그룹 (컨트롤러가 읽기만 한다)
+    node_resource_group_name = "MC_${local.resource_group_name}_${azapi_resource.aks.name}_${local.location}"
+  }
+
   private_dns_zone = {
     # API 서버 이름을 푸는 영역. API 서버 VNet 통합은 private.<리전>.azmk8s.io 형식만 받는다
     # AKS 가 만드는 기본 영역은 잠긴 노드 리소스 그룹 안에 있어 다른 네트워크에 연결할 수 없으므로 직접 만든다

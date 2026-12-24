@@ -51,6 +51,15 @@ variable "aks_access_admin_principal_ids" {
 }
 
 #
+# agc variables
+#
+
+# Application Gateway for Containers 에 위임한 서브넷
+variable "agc_subnet_id" {
+  type = string
+}
+
+#
 # mysql variables
 #
 
