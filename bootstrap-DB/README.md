@@ -23,7 +23,9 @@ CodeBuild 는 RDS 와, VPN 너머 Azure MySQL(Route 53 비공개 영역이 172.2
 3. 덤프: `mysqldump --single-transaction --source-data=2` (시작 순간만 쓰기를 잠깐 잠그고 binlog 위치를 남긴다)
 4. RDS 로 넣기
 5. RDS 앱 계정 `petclinic` (Secrets Manager `failover-dr/k8s/petclinic-db-prod` 비밀번호)
-6. `mysql.rds_set_external_source(..., ssl_encryption=1)` → `mysql.rds_start_replication`
+6. `mysql.rds_set_external_source(<Azure MySQL IP>, ..., ssl_encryption=1)` → `mysql.rds_start_replication`
+   - RDS 는 VPC 의 Route 53 비공개 영역을 쓰지 않아 Azure MySQL 이름을 풀지 못한다 (`Unknown MySQL server host`). CodeBuild 가 이름을 IP 로 풀어 넘긴다
+   - Azure MySQL IP 가 바뀌면(서버 재생성 등) `repoint` 로 이어서 다시 건다
 7. 확인: 복제 스레드 Yes, Azure 에 쓴 테스트 행이 RDS 에 보이는지
 
 ## 실행
