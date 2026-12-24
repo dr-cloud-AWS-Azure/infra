@@ -37,3 +37,8 @@ GitHub Actions → db replication → mode 선택 (connect · reset 은 confirm 
 
 `reset`: RDS 복제를 끊고(`rds_stop_replication`, `rds_reset_external_source`) RDS 의 petclinic 데이터베이스 · 앱 계정을 지운다.
 Azure 쪽 계정은 그대로 둔다.
+
+## RDS read_only
+
+평상시 RDS 는 파라미터 그룹에서 `read_only = 1` 이다 (core/aws). 복제 스레드는 영향을 받지 않고, `status` · `repoint` 도 그대로 돈다.
+`connect` · `reset` 은 RDS 에 데이터베이스 · 계정을 만들거나 지우므로, 다시 실행하려면 먼저 core/aws 에서 read_only 를 0 으로 바꿔 배포한다.

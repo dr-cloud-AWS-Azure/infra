@@ -197,6 +197,13 @@ locals {
         value        = "petclinic.%,petclinic_dev.%"
         apply_method = "immediate"
       }
+
+      # 평상시 RDS 는 복제본이라 복제 스레드만 쓰게 한다 (앱 · 관리자 계정이 실수로 써서 원본과 달라지는 것을 막는다)
+      #   복제 스레드는 read_only 의 영향을 받지 않는다. 장애 전환 때 복제를 끊고 0 으로 바꾼다
+      read_only = {
+        value        = "1"
+        apply_method = "immediate"
+      }
     }
   }
 }
