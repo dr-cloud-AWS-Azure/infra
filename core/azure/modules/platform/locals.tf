@@ -74,7 +74,22 @@ locals {
 
       # 앱 접속 정보 (External Secrets 가 읽어 k8s Secret 으로 만든다)
       app = { for env, db in local.mysql.databases : env => "petclinic-db-${env}" }
+
+      # Grafana 관리자 (k8s 레포 관측성. External Secrets 가 읽는다)
+      grafana_admin = "grafana-admin"
     }
+  }
+
+  #
+  # Grafana 관리자 계정 (k8s 레포 관측성)
+  #   AKS 는 Key Vault, EKS 는 Secrets Manager 에서 같은 값을 읽는다
+  #   비밀번호를 바꿀 때 password_version 을 1 올린다
+  #
+  grafana_admin = {
+    username         = "admin"
+    password_version = 1
+
+    aws_secret_name = "${local.namespace}/k8s/grafana-admin"
   }
 
   #

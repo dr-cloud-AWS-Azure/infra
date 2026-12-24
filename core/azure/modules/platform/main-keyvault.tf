@@ -155,3 +155,58 @@ resource "aws_secretsmanager_secret_version" "app_copy" {
   })
   secret_string_wo_version = local.mysql.app.password_version
 }
+
+#
+# Grafana 관리자 (Key Vault 와 Secrets Manager 에 같은 값)
+#   앱 접속 정보와 같은 방식: 쓰기만 하고, 비밀번호는 state 와 plan 에 남지 않는다
+#
+ephemeral "random_password" "grafana_admin" {
+  length  = 32
+  special = false
+
+  min_upper   = 1
+  min_lower   = 1
+  min_numeric = 1
+}
+
+resource "azapi_resource_action" "grafana_admin" {
+  type        = "Microsoft.KeyVault/vaults/secrets@2023-07-01"
+  resource_id = "${azurerm_key_vault.this.id}/secrets/${local.key_vault.secret.grafana_admin}"
+  method      = "PUT"
+
+  body = {
+    properties = {
+      contentType = "application/json"
+    }
+  }
+
+  sensitive_body = {
+    properties = {
+      value = jsonencode({
+        username = local.grafana_admin.username
+        password = ephemeral.random_password.grafana_admin.result
+      })
+    }
+  }
+
+  sensitive_body_version = {
+    "properties.value" = tostring(local.grafana_admin.password_version)
+  }
+}
+
+resource "aws_secretsmanager_secret" "grafana_admin" {
+  name        = local.grafana_admin.aws_secret_name
+  description = "Grafana admin (same value as Key Vault ${local.key_vault.secret.grafana_admin}). Read by External Secrets"
+
+  recovery_window_in_days = 7
+}
+
+resource "aws_secretsmanager_secret_version" "grafana_admin" {
+  secret_id = aws_secretsmanager_secret.grafana_admin.id
+
+  secret_string_wo = jsonencode({
+    username = local.grafana_admin.username
+    password = ephemeral.random_password.grafana_admin.result
+  })
+  secret_string_wo_version = local.grafana_admin.password_version
+}
