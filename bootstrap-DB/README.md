@@ -7,7 +7,7 @@ SQL 을 실행하는 단계라 Terraform 리소스로 만들지 않고, CI(infra
 
 | 무엇 | 어디 |
 | --- | --- |
-| 스크립트 (connect · repoint · status · reset · exporter) | `scripts/replication.sh` |
+| 스크립트 (connect · repoint · status · reset · exporter, DR 모드) | `scripts/replication.sh` |
 | CodeBuild 실행 · 로그 출력 | `scripts/run.sh` |
 | 수동 실행 워크플로 | `.github/workflows/db.replication.yml` |
 | 실행기 CodeBuild `failover-dr-cb-db-ops`, 복제 계정 비밀번호 `failover-dr/ops/mysql-repl` | core/aws (Terraform) |
@@ -52,3 +52,22 @@ Azure 쪽 계정은 그대로 둔다.
 - 비밀번호는 core/aws 가 만든다 (Secrets Manager `failover-dr/k8s/mysql-exporter-rds`, External Secrets 가 읽는다)
 - `run.sh` 가 빌드 앞뒤로 RDS read_only 를 0 → 1 로 바꾼다. 그동안(1~2분) 복제는 계속 들어오고, 앱은 아직 RDS 에 쓰지 않는다
 - 비밀번호를 바꾸면(core/aws `exporter_secret.password_version`) 이 모드를 다시 돌린다
+
+## DR 모드 (런북 B · C · D)
+
+`dr.failover` · `dr.failback` 워크플로가 `MODE=<mode> bash bootstrap-DB/scripts/run.sh` 로 부른다.
+SQL 은 CodeBuild 에서, RDS read_only · 스냅샷 · SSM 기록은 run.sh(러너)에서 한다. 기록은 SSM `/failover-dr/dr/` 아래에 둔다.
+
+| mode | 런북 | 하는 일 | 남기는 기록 |
+| --- | --- | --- | --- |
+| `promote` | B3 · B4 | RDS 복제 종료 → 스냅샷 → `state=aws-primary` → read_only=0 → binlog 보관 168시간. Azure 없이 돈다 | `last-received`, `p0`, `state` |
+| `reverse-start` | C1 · C3 | 꼬리 데이터 확인(아래) → RDS 복제 계정(172.20.4.%) → Azure 가 P0 부터 RDS 를 따라간다 | |
+| `reverse-status` | C4 | Azure 복제 지연, RDS binlog 위치 | |
+| `verify` | C6 | 세션 테이블(`spring_session*`)을 뺀 테이블 목록 · 행 수 · 체크섬 일치, AUTO_INCREMENT Azure ≥ RDS. 다르면 실패 | |
+| `cutover` | C7 | RDS read_only=1 → 앱 세션 종료 → Azure 가 RDS 최종 위치까지 받았는지 → 역복제 종료 → `state=azure-primary` | `rds-final`, `p1`, `state` |
+| `rearm` | D | RDS 가 P1 부터 Azure 를 다시 따라간다, binlog 보관 원복, 테스트 행 확인 (이 동안만 read_only=0) | |
+
+- **read_only 와 Terraform**: core/aws 는 read_only 를 SSM `state` 로 정한다 (`aws-primary` 면 0). DR 중에 core/aws 를 apply 해도 쓰기가 막히지 않는다
+- **꼬리 데이터**: 위치만 비교하지 않는다. MySQL 을 껐다 켜면 binlog 파일이 새로 열리고, Azure 가 mysql 데이터베이스에 자체 기록을 남겨 위치가 늘 앞서 있다. `last-received` 뒤 binlog 이벤트에서 앱 데이터베이스(petclinic, petclinic_dev) 쓰기만 세고, 하나라도 있으면 멈춘다
+- **역방향 복제 경로**: Azure MySQL(172.20.4.0/24) → RDS 3306 은 core/aws 보안 그룹이 연다. 복제 계정은 reverse-start 가 만든다
+- **펜싱 · 스냅샷(C2) · Azure MySQL start · 앱 0 확인**은 워크플로가 한다

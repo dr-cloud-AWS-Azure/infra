@@ -2,6 +2,9 @@
 # replication.sh 를 VPC 안 CodeBuild(DB 작업 실행기)에서 한 번 실행한다
 #   GitHub Actions 러너는 비공개 RDS · Azure MySQL 에 닿지 않으므로 CodeBuild 를 거친다
 #   사용: MODE=status|connect|repoint|reset|exporter bash bootstrap-DB/scripts/run.sh
+#         MODE=promote|reverse-start|reverse-status|verify|cutover|rearm bash bootstrap-DB/scripts/run.sh (DR)
+#   DR 모드는 이 러너에서 RDS read_only · 스냅샷 · SSM 기록(/<namespace>/dr/*)을 같이 한다
+#   CodeBuild 이미지에는 aws CLI 가 없어서 AWS API 작업은 여기서, SQL 은 CodeBuild 에서 한다
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -9,6 +12,8 @@ NAMESPACE=${NAMESPACE:-failover-dr}
 PROJECT=${PROJECT:-$NAMESPACE-cb-db-ops}
 MODE=${MODE:-status}
 AZ_HOST=${AZ_HOST:-$NAMESPACE-mysql-main.mysql.database.azure.com}
+# 역방향 복제(C3)에서 RDS 복제 계정을 허용할 출발지 (Azure MySQL 서브넷 172.20.4.0/24)
+AZ_SOURCE_HOSTS=${AZ_SOURCE_HOSTS:-172.20.4.%}
 
 script_b64=$(base64 -w0 replication.sh)
 
@@ -61,24 +66,80 @@ if [ "$MODE" = exporter ]; then
   trap 'set_read_only 1' EXIT
 fi
 
-build_id=$(aws codebuild start-build --project-name "$PROJECT" \
-  --buildspec-override "$buildspec" \
-  --environment-variables-override \
-    "name=MODE,value=$MODE,type=PLAINTEXT" \
-    "name=AZ_HOST,value=$AZ_HOST,type=PLAINTEXT" \
-    "name=SCRIPT_B64,value=$script_b64,type=PLAINTEXT" \
-  --query build.id --output text)
-echo "build: $build_id ($MODE)"
+# CodeBuild 로 replication.sh <mode> 를 한 번 돌리고 로그를 보여 준다
+run_build() {
+  build_id=$(aws codebuild start-build --project-name "$PROJECT" \
+    --buildspec-override "$buildspec" \
+    --environment-variables-override \
+      "name=MODE,value=$1,type=PLAINTEXT" \
+      "name=AZ_HOST,value=$AZ_HOST,type=PLAINTEXT" \
+      "name=SCRIPT_B64,value=$script_b64,type=PLAINTEXT" \
+      "name=P0,value=${P0:-},type=PLAINTEXT" \
+      "name=P1,value=${P1:-},type=PLAINTEXT" \
+      "name=LAST_RECEIVED,value=${LAST_RECEIVED:-},type=PLAINTEXT" \
+      "name=AZ_SOURCE_HOSTS,value=$AZ_SOURCE_HOSTS,type=PLAINTEXT" \
+    --query build.id --output text)
+  echo "build: $build_id ($1)"
 
-while true; do
-  status=$(aws codebuild batch-get-builds --ids "$build_id" --query 'builds[0].buildStatus' --output text)
-  [ "$status" != IN_PROGRESS ] && break
-  sleep 10
-done
+  while true; do
+    status=$(aws codebuild batch-get-builds --ids "$build_id" --query 'builds[0].buildStatus' --output text)
+    [ "$status" != IN_PROGRESS ] && break
+    sleep 10
+  done
 
-# 빌드 로그를 그대로 보여 준다 (비밀번호는 CodeBuild 가 *** 로 가린다)
-read -r group stream < <(aws codebuild batch-get-builds --ids "$build_id" --query 'builds[0].logs.[groupName,streamName]' --output text)
-aws logs get-log-events --log-group-name "$group" --log-stream-name "$stream" --start-from-head --query 'events[].message' --output text | tr '\t' '\n' || true
+  # 빌드 로그를 그대로 보여 준다 (비밀번호는 CodeBuild 가 *** 로 가린다)
+  read -r group stream < <(aws codebuild batch-get-builds --ids "$build_id" --query 'builds[0].logs.[groupName,streamName]' --output text)
+  aws logs get-log-events --log-group-name "$group" --log-stream-name "$stream" --start-from-head --query 'events[].message' --output text | tr '\t' '\n' > /tmp/db-ops.log || true
+  cat /tmp/db-ops.log
 
-echo "db replication ($MODE): $status"
-[ "$status" = SUCCEEDED ]
+  echo "db replication ($1): $status"
+  [ "$status" = SUCCEEDED ]
+}
+
+# replication.sh 가 출력한 "DRVAL 이름=값" 을 읽는다
+drval() { sed -n "s/^DRVAL $1=//p" /tmp/db-ops.log | tail -1; }
+
+# DR 기록 (SSM Parameter Store, 문자열). 값이 없으면 빈 문자열
+SSM_PREFIX=/$NAMESPACE/dr
+ssm_get() { aws ssm get-parameter --name "$SSM_PREFIX/$1" --query Parameter.Value --output text 2>/dev/null || true; }
+ssm_put() {
+  aws ssm put-parameter --name "$SSM_PREFIX/$1" --type String --value "$2" --overwrite > /dev/null
+  echo "SSM $SSM_PREFIX/$1 = $2"
+}
+
+case "$MODE" in
+  # B3 · B4. Azure 없이 돈다: 복제 종료 · P0 → 스냅샷 → read_only=0 → binlog 보관
+  #   state=aws-primary 를 먼저 남겨야 core/aws 가 read_only 를 다시 1 로 만들지 않는다
+  promote)
+    run_build promote
+    [ -n "$(drval last_received)" ] && ssm_put last-received "$(drval last_received)"
+    ssm_put p0 "$(drval p0)"
+    snap="$NAMESPACE-failover-$(date -u +%Y%m%d%H%M)"
+    aws rds create-db-snapshot --db-instance-identifier "$RDS_ID" --db-snapshot-identifier "$snap" > /dev/null
+    aws rds wait db-snapshot-available --db-snapshot-identifier "$snap"
+    echo "snapshot: $snap"
+    ssm_put state aws-primary
+    set_read_only 0
+    run_build promote-post
+    ;;
+  reverse-start)
+    P0=$(ssm_get p0) LAST_RECEIVED=$(ssm_get last-received) run_build reverse-start
+    ;;
+  # C7. RDS read_only=1 을 먼저 걸고 SQL 을 돈다. 실패하면 RDS 는 read_only=1 그대로다 (런북 롤백 기준)
+  cutover)
+    set_read_only 1
+    run_build cutover
+    ssm_put rds-final "$(drval rds_final)"
+    ssm_put p1 "$(drval p1)"
+    ssm_put state azure-primary
+    ;;
+  # D. 복제를 거는 동안만 read_only 를 끈다 (binlog 보관 시간 원복에 쓰기가 필요하다)
+  rearm)
+    set_read_only 0
+    trap 'set_read_only 1' EXIT
+    P1=$(ssm_get p1) run_build rearm
+    ;;
+  *)
+    run_build "$MODE"
+    ;;
+esac
