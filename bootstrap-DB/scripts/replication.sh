@@ -331,7 +331,11 @@ SQL
   step "C3. Azure 역방향 복제 시작 ($RDS_HOST $file $pos)"
   change=$(az_proc az_replication_change_master az_replication_change_source)
   start=$(az_proc az_replication_start az_replication_start)
-  az -e "CALL $change('$RDS_HOST', '$REPL_USER', '$REPL_PASSWORD', 3306, '$file', $pos, '')"
+  # RDS 복제 계정은 REQUIRE SSL 이라 CA 를 넘긴다 ('' 이면 Azure 가 SSL 없이 붙어 거부된다)
+  local ca
+  ca=$(echo "${RDS_CA_B64:-}" | base64 -d)
+  [[ $ca == *"BEGIN CERTIFICATE"* ]] || { echo "RDS CA 가 없다 (run.sh 가 넘긴다)"; exit 1; }
+  az -e "CALL $change('$RDS_HOST', '$REPL_USER', '$REPL_PASSWORD', 3306, '$file', $pos, '$ca')"
   az -e "CALL $start"
 
   local ok=""
