@@ -21,3 +21,7 @@ output "platform_private_dns_zone" {
 output "platform_external_secrets" {
   value = module.platform.external_secrets
 }
+
+output "platform_agc" {
+  value = module.platform.agc
+}

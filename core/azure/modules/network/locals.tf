@@ -18,11 +18,18 @@ locals {
   #   이름은 ${namespace}-snet-<name>. VPN Gateway 서브넷만 Azure 가 정한 이름(GatewaySubnet)을 그대로 쓴다
   #
   subnet = {
-    # Application Gateway (AKS 앞단 L7 로드밸런서). Application Gateway 는 전용 서브넷이 필요하다
+    # Application Gateway for Containers (AKS 앞단 L7 로드밸런서). AGC 에 위임해야 하고 최소 /24 다
+    #   이름은 처음 만든 그대로 둔다 (바꾸면 서브넷을 다시 만든다)
     appgw = {
       name = "appgw"
 
       address_prefixes = ["172.20.0.0/24"]
+
+      delegation = {
+        name    = "agc"
+        service = "Microsoft.ServiceNetworking/trafficControllers"
+        actions = ["Microsoft.Network/virtualNetworks/subnets/join/action"]
+      }
     }
 
     # AKS 시스템 노드 (CoreDNS · metrics-server 같은 시스템 파드)

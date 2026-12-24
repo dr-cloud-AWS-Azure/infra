@@ -74,7 +74,22 @@ locals {
 
       # 앱 접속 정보 (External Secrets 가 읽어 k8s Secret 으로 만든다)
       app = { for env, db in local.mysql.databases : env => "petclinic-db-${env}" }
+
+      # Grafana 관리자 (k8s 레포 관측성. External Secrets 가 읽는다)
+      grafana_admin = "grafana-admin"
     }
+  }
+
+  #
+  # Grafana 관리자 계정 (k8s 레포 관측성)
+  #   AKS 는 Key Vault, EKS 는 Secrets Manager 에서 같은 값을 읽는다
+  #   비밀번호를 바꿀 때 password_version 을 1 올린다
+  #
+  grafana_admin = {
+    username         = "admin"
+    password_version = 1
+
+    aws_secret_name = "${local.namespace}/k8s/grafana-admin"
   }
 
   #
@@ -97,6 +112,37 @@ locals {
     namespace       = "external-secrets"
     service_account = "external-secrets"
     oidc_issuer_url = azapi_resource.aks.output.oidc_issuer_url
+  }
+
+  #
+  # Application Gateway for Containers (AKS 앞단 L7 로드밸런서, prod 외부 입구)
+  #   AGC · Frontend · 서브넷 연결은 Terraform 이 만들고(BYO), k8s 레포의 ALB Controller(Argo CD addon)가
+  #   Gateway · HTTPRoute 를 보고 AGC 설정을 바꾼다. dev 는 외부에 내지 않아 Frontend 는 prod 하나다
+  #
+  agc = {
+    name = "main"
+
+    subnet_id = var.agc_subnet_id
+
+    frontend = {
+      prod = { name = "prod" }
+    }
+  }
+
+  #
+  # ALB Controller (k8s 레포 addon)
+  #   AKS 워크로드 ID: 이 서비스 계정의 토큰으로 관리 ID 에 로그인해 AGC 를 설정한다
+  #   k8s 레포의 차트 값 albController.podIdentity.clientID 에 이 관리 ID 의 client_id 를 넣는다
+  #
+  alb_controller = {
+    name = "alb-controller"
+
+    namespace       = "azure-alb-system"
+    service_account = "alb-controller-sa"
+    oidc_issuer_url = azapi_resource.aks.output.oidc_issuer_url
+
+    # AKS 가 노드 · 로드밸런서를 두는 노드 리소스 그룹 (컨트롤러가 읽기만 한다)
+    node_resource_group_name = "MC_${local.resource_group_name}_${azapi_resource.aks.name}_${local.location}"
   }
 
   private_dns_zone = {

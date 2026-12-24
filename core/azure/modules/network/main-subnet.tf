@@ -1,5 +1,5 @@
 #
-# appgw
+# appgw (Application Gateway for Containers 위임)
 #
 resource "azurerm_subnet" "appgw" {
   name                 = "${local.namespace}-snet-${local.subnet.appgw.name}"
@@ -7,6 +7,15 @@ resource "azurerm_subnet" "appgw" {
   virtual_network_name = azurerm_virtual_network.this.name
 
   address_prefixes = local.subnet.appgw.address_prefixes
+
+  delegation {
+    name = local.subnet.appgw.delegation.name
+
+    service_delegation {
+      name    = local.subnet.appgw.delegation.service
+      actions = local.subnet.appgw.delegation.actions
+    }
+  }
 }
 
 #
