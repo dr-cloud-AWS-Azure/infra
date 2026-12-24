@@ -109,6 +109,12 @@ locals {
   #   RDS 는 read_only 이고 복제 필터가 계정 문장을 넘기지 않아, bootstrap-DB 의 exporter 모드가 RDS 에 직접 만든다
   #   비밀은 ${namespace}/k8s/ 아래라 External Secrets 가 읽는다. 비밀번호를 바꿀 때 1 올리고 exporter 모드를 다시 돌린다
   #
+  dr = {
+    # 지금 쓰기 DB 가 어느 쪽인지. bootstrap-DB 의 promote 가 aws-primary, cutover 가 azure-primary 로 바꾼다
+    #   Terraform 은 처음 한 번만 만들고 값은 건드리지 않는다 (ignore_changes). plan 은 실제 값을 읽는다
+    state = aws_ssm_parameter.dr_state.insecure_value
+  }
+
   exporter_secret = {
     name             = "${local.namespace}/k8s/mysql-exporter-rds"
     username         = "exporter"
@@ -210,9 +216,10 @@ locals {
       }
 
       # 평상시 RDS 는 복제본이라 복제 스레드만 쓰게 한다 (앱 · 관리자 계정이 실수로 써서 원본과 달라지는 것을 막는다)
-      #   복제 스레드는 read_only 의 영향을 받지 않는다. 장애 전환 때 복제를 끊고 0 으로 바꾼다
+      #   복제 스레드는 read_only 의 영향을 받지 않는다
+      #   DR 중(쓰기 DB 가 RDS)에는 0 이다. DR 상태(SSM)를 따라가므로 DR 중에 apply 해도 쓰기를 막지 않는다
       read_only = {
-        value        = "1"
+        value        = local.dr.state == "aws-primary" ? "0" : "1"
         apply_method = "immediate"
       }
     }

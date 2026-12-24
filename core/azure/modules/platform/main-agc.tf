@@ -54,13 +54,13 @@ data "azurerm_resource_group" "aks_node" {
   name = local.alb_controller.node_resource_group_name
 }
 
-# 권한은 필요한 곳에만 준다
-#   AGC 설정 바꾸기: 이 AGC 하나 / 서브넷 연결(join): AGC 서브넷 하나 / 노드 리소스 그룹: 읽기만
+# 권한은 필요한 곳에만 준다. 여기서는 노드 리소스 그룹 읽기만 준다
+#   AGC 설정 바꾸기(AppGw for Containers Configuration Manager, 이 AGC 하나)와
+#   서브넷 연결(Network Contributor, AGC 서브넷 하나)은 CI 의 kdt-github-action 이 줄 수 없는 역할이라
+#   로컬 전용 스택 bootstrap/aks 에서 사람 계정으로 준다
 resource "azurerm_role_assignment" "alb_controller" {
   for_each = {
-    agc    = { scope = azurerm_application_load_balancer.this.id, role = "AppGw for Containers Configuration Manager" }
-    subnet = { scope = local.agc.subnet_id, role = "Network Contributor" }
-    node   = { scope = data.azurerm_resource_group.aks_node.id, role = "Reader" }
+    node = { scope = data.azurerm_resource_group.aks_node.id, role = "Reader" }
   }
 
   scope                = each.value.scope
