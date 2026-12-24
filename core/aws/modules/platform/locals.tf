@@ -95,6 +95,29 @@ locals {
   }
 
   #
+  # 점프 서버 (Grafana 화면 접속, SSM 포트 포워딩만)
+  #   가장 작은 ARM 인스턴스. AMI 는 SSM 공개 파라미터의 최신 Amazon Linux 2023 (SSM 에이전트 포함)
+  #
+  jump = {
+    name = "jump"
+
+    vpc_id    = var.eks_vpc_id
+    subnet_id = var.eks_subnet_ids[0]
+
+    instance_type = "t4g.nano"
+    volume_size   = 8 # GB
+    ami_parameter = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64"
+
+    # 점프 서버가 나갈 수 있는 Grafana 대역 · 포트
+    grafana_targets = {
+      eks-http   = { cidr = var.jump_target_cidrs["eks"], port = 80 }
+      eks-3000   = { cidr = var.jump_target_cidrs["eks"], port = 3000 }
+      azure-http = { cidr = var.jump_target_cidrs["azure"], port = 80 }
+      azure-3000 = { cidr = var.jump_target_cidrs["azure"], port = 3000 }
+    }
+  }
+
+  #
   # 복제 계정 비밀번호 (Azure MySQL 에 이 비밀번호로 repl 계정을 만들고 RDS 가 이 계정으로 붙는다)
   #   비밀번호를 바꿀 때 1 올리고, bootstrap-DB 스크립트를 다시 돌려 양쪽에 반영한다
   #

@@ -17,3 +17,7 @@ output "platform_external_secrets" {
 output "platform_db_ops" {
   value = module.platform.db_ops
 }
+
+output "platform_jump" {
+  value = module.platform.jump
+}
