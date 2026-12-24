@@ -77,6 +77,7 @@ run_build() {
       "name=P0,value=${P0:-},type=PLAINTEXT" \
       "name=P1,value=${P1:-},type=PLAINTEXT" \
       "name=LAST_RECEIVED,value=${LAST_RECEIVED:-},type=PLAINTEXT" \
+      "name=RDS_CA_B64,value=${RDS_CA_B64:-},type=PLAINTEXT" \
       "name=AZ_SOURCE_HOSTS,value=$AZ_SOURCE_HOSTS,type=PLAINTEXT" \
     --query build.id --output text)
   echo "build: $build_id ($1)"
@@ -123,7 +124,10 @@ case "$MODE" in
     run_build promote-post
     ;;
   reverse-start)
-    P0=$(ssm_get p0) LAST_RECEIVED=$(ssm_get last-received) run_build reverse-start
+    # Azure 가 RDS 에 SSL 로 붙을 때 쓸 RDS CA (리전 번들, 공개 인증서). CodeBuild 는 인터넷에 못 나가서 여기서 받는다
+    region=${AWS_REGION:-ap-northeast-2}
+    RDS_CA_B64=$(curl -fsS "https://truststore.pki.rds.amazonaws.com/$region/$region-bundle.pem" | base64 -w0)
+    P0=$(ssm_get p0) LAST_RECEIVED=$(ssm_get last-received) RDS_CA_B64=$RDS_CA_B64 run_build reverse-start
     ;;
   # C7. RDS read_only=1 을 먼저 걸고 SQL 을 돈다. 실패하면 RDS 는 read_only=1 그대로다 (런북 롤백 기준)
   cutover)
