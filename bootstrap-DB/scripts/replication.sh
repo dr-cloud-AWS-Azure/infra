@@ -7,6 +7,17 @@
 #   repoint : 복제 원본 주소만 다시 건다 (이미 받은 위치부터 이어서). Azure MySQL IP 가 바뀌었을 때 쓴다
 #   status  : 복제 상태
 #   reset   : RDS 복제를 끊고 RDS 의 petclinic 데이터베이스 · 앱 계정을 지운다 (Azure 는 건드리지 않는다)
+#   exporter: RDS 복제 감시 계정
+#
+#   DR (런북 B · C · D, dr.failover / dr.failback 워크플로가 부른다. run.sh 가 read_only 와 SSM 기록을 맡는다)
+#   promote        : B3  RDS 복제 종료, Azure 마지막 수신 위치 · P0 출력 (Azure 없이 돈다)
+#   promote-post   : B4  binlog 보관 시간 (run.sh 가 read_only=0 으로 바꾼 뒤)
+#   reverse-start  : C3  RDS 에 복제 계정, Azure 가 P0 부터 RDS 를 따라가게 한다
+#   reverse-status : C4  Azure 복제 상태
+#   verify         : C6  세션 테이블을 뺀 행 수 · 체크섬 · AUTO_INCREMENT 비교
+#   cutover        : C7  RDS 앱 세션 종료, Azure 가 RDS 최종 위치까지 받았는지 확인, 역복제 종료, P1 출력
+#   rearm          : D   RDS 가 P1 부터 Azure 를 다시 따라간다, binlog 보관 시간 원복
+#   DR 모드는 기록할 값을 "DRVAL 이름=값" 줄로 출력하고, run.sh 가 SSM Parameter Store 에 넣는다
 set -euo pipefail
 umask 077
 
@@ -206,11 +217,241 @@ SQL
   replica_status
 }
 
+#
+# DR (런북 B · C · D)
+#
+drval() { echo "DRVAL $1=$2"; }
+
+# 비교에서 빼는 테이블: 로그인 세션은 읽기 전용 모드 중에도 계속 바뀐다 (런북 C6)
+SESSION_TABLES="'spring_session','spring_session_attributes'"
+
+# RDS binlog 를 남겨 두는 시간. 복귀(C3)가 P0 부터 읽으므로 DR 기간보다 길어야 한다. RDS 최대값은 7일
+BINLOG_RETENTION_HOURS=${BINLOG_RETENTION_HOURS:-168}
+
+# Azure 의 SHOW REPLICA STATUS (역방향 복제)
+az_replica_status() {
+  mysql --defaults-extra-file=/tmp/az.cnf -e 'SHOW REPLICA STATUS\G' | while IFS= read -r line; do
+    case "$line" in
+      *Source_Host:*|*Source_Log_File:*|*Read_Source_Log_Pos:*|*Exec_Source_Log_Pos:*|*_Running:*|*Seconds_Behind_Source:*|*Last_*Error:*) echo "$line" ;;
+    esac
+  done
+}
+
+# Azure 복제 프로시저 이름 (버전에 따라 master / source)
+az_proc() {
+  local want=$1 alt=$2
+  if [ "$(az -e "SELECT COUNT(*) FROM information_schema.routines WHERE routine_schema='mysql' AND routine_name='$want'")" = 1 ]; then
+    echo "mysql.$want"
+  else
+    echo "mysql.$alt"
+  fi
+}
+
+# B3. RDS 복제 종료와 기준점 P0. Azure 에 닿지 않아도 돈다
+promote() {
+  local s file="" pos="" p0
+  step "B3. RDS 복제 상태 (Azure 에서 마지막으로 받아 실행한 위치)"
+  s=$(mysql --defaults-extra-file=/tmp/rds.cnf -e 'SHOW REPLICA STATUS\G')
+  if [ -n "$s" ]; then
+    replica_status
+    [[ $s =~ Relay_Source_Log_File:\ ([^[:space:]]+) ]] && file=${BASH_REMATCH[1]}
+    [[ $s =~ Exec_Source_Log_Pos:\ ([0-9]+) ]] && pos=${BASH_REMATCH[1]}
+    drval last_received "$file:$pos"
+    step "B3. RDS 복제 종료"
+    rds -e 'CALL mysql.rds_stop_replication' || true
+    rds -e 'CALL mysql.rds_reset_external_source'
+  else
+    echo "RDS 에 복제 설정이 없다 (이미 승격됨). 마지막 수신 위치는 SSM 에 남은 값을 쓴다"
+  fi
+
+  step "B3. P0 (RDS binlog 위치, 복귀 때 Azure 가 여기서부터 읽는다)"
+  p0=$(rds -e 'SHOW BINARY LOG STATUS' | { read -r f p _ && echo "$f:$p"; })
+  [[ $p0 == *:* && $p0 != ":" ]] || { echo "RDS binlog 위치를 읽지 못했다 (자동 백업 · binlog 확인)"; exit 1; }
+  echo "P0 = $p0"
+  rds -e 'SELECT CONCAT("binlog_format=", @@binlog_format, " read_only=", @@read_only)'
+  drval p0 "$p0"
+}
+
+# B4. read_only=0 뒤: 복귀 때까지 binlog 를 남긴다
+promote_post() {
+  step "B4. binlog 보관 시간 ${BINLOG_RETENTION_HOURS}시간"
+  rds -e "CALL mysql.rds_set_configuration('binlog retention hours', $BINLOG_RETENTION_HOURS)"
+  rds -e 'CALL mysql.rds_show_configuration' | grep -i 'binlog retention' || true
+  rds -e 'SELECT CONCAT("read_only=", @@read_only)'
+}
+
+# C1. 꼬리 데이터: RDS 가 마지막으로 받은 위치(last-received) 뒤에 Azure 에만 있는 앱 쓰기가 있는지 본다
+#   위치만 비교하면 안 된다. MySQL 을 껐다 켜면 binlog 파일이 새로 열리고, Azure 가 mysql 데이터베이스에
+#   자체 기록을 남겨 위치가 늘 앞서 있다. 그래서 그 뒤의 이벤트를 읽어 앱 데이터베이스 쓰기만 센다
+tail_check() {
+  local lf=${LAST_RECEIVED%%:*} lp=${LAST_RECEIVED##*:} f started="" n=0 ev
+  step "C1. Azure 꼬리 데이터 확인 (마지막 수신 위치 ${LAST_RECEIVED:-없음} 이후)"
+  [ -n "${LAST_RECEIVED:-}" ] && [ "$lf" != "$LAST_RECEIVED" ] || { echo "마지막 수신 위치가 없다. 확인할 수 없어 멈춘다"; exit 1; }
+  az -e 'SHOW BINARY LOGS' > /tmp/binlogs
+  grep -q "^$lf[[:space:]]" /tmp/binlogs || { echo "$lf 가 Azure 에 남아 있지 않다 (binlog 보관 기간 지남). 승인자가 판단한다"; exit 1; }
+  while read -r f _; do
+    if [ "$f" = "$lf" ]; then started=1; ev=$(az -e "SHOW BINLOG EVENTS IN '$f' FROM $lp")
+    elif [ -n "$started" ]; then ev=$(az -e "SHOW BINLOG EVENTS IN '$f'")
+    else continue; fi
+    # 6번째 칸(Info)에 앱 데이터베이스가 나오는 Table_map(행 변경) · Query(DDL 등)만 센다
+    n=$((n + $(echo "$ev" | awk -F'\t' -v dbs="$DATABASES" '
+      BEGIN { split(dbs, d, " ") }
+      $3 == "Table_map" || ($3 == "Query" && $6 != "BEGIN" && $6 != "COMMIT") {
+        for (i in d) if (index($6, "`" d[i] "`") || index($6, "(" d[i] ".") || index($6, " " d[i] ".")) { print; break }
+      }' | tee -a /tmp/tail_events | wc -l)))
+  done < /tmp/binlogs
+  if [ "$n" != 0 ]; then
+    echo "Azure 에만 있는 앱 쓰기 $n 건 (앞 20건):"; head -20 /tmp/tail_events | cut -c1-200
+    echo "역방향 복제를 시작하지 않는다. mysqlbinlog 로 이 구간을 뽑아 승인자가 버릴지 넣을지 정한다 (런북 C1)"
+    exit 1
+  fi
+  echo "꼬리 데이터 없음 (마지막 수신 위치 뒤에 앱 데이터베이스 쓰기가 없다)"
+}
+
+# C3. Azure 가 P0 부터 RDS 를 따라간다 (RDS 가 쓰기 DB 인 동안)
+reverse_start() {
+  local file=${P0%%:*} pos=${P0##*:} change start
+  [ -n "${P0:-}" ] && [ "$file" != "$P0" ] || { echo "P0 가 없다 (promote 를 먼저 돌린다)"; exit 1; }
+
+  step "C3. Azure 확인 (앱 쓰기가 없어야 한다)"
+  az -e 'SELECT CONCAT("azure ", @@version, " read_only=", @@read_only)'
+  if [ -n "$(az -e 'SHOW REPLICA STATUS')" ]; then
+    echo "Azure 에 복제가 이미 걸려 있다. reverse-status 로 본다"; az_replica_status; exit 1
+  fi
+
+  tail_check
+
+  step "C3. RDS 복제 계정 $REPL_USER (Azure MySQL 서브넷에서만, SSL)"
+  rds <<SQL
+CREATE USER IF NOT EXISTS '$REPL_USER'@'$AZ_SOURCE_HOSTS' IDENTIFIED BY '$REPL_PASSWORD' REQUIRE SSL;
+ALTER USER '$REPL_USER'@'$AZ_SOURCE_HOSTS' IDENTIFIED BY '$REPL_PASSWORD' REQUIRE SSL;
+GRANT REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO '$REPL_USER'@'$AZ_SOURCE_HOSTS';
+SQL
+
+  step "C3. Azure 역방향 복제 시작 ($RDS_HOST $file $pos)"
+  change=$(az_proc az_replication_change_master az_replication_change_source)
+  start=$(az_proc az_replication_start az_replication_start)
+  az -e "CALL $change('$RDS_HOST', '$REPL_USER', '$REPL_PASSWORD', 3306, '$file', $pos, '')"
+  az -e "CALL $start"
+
+  local ok=""
+  for _ in $(seq 1 12); do
+    sleep 5
+    s=$(mysql --defaults-extra-file=/tmp/az.cnf -e 'SHOW REPLICA STATUS\G')
+    if [[ $s == *"Replica_IO_Running: Yes"* && $s == *"Replica_SQL_Running: Yes"* ]]; then ok=1; break; fi
+  done
+  az_replica_status
+  [ -n "$ok" ] || { echo "Azure 복제 스레드가 돌지 않는다. 위 Last_*_Error 를 본다"; exit 1; }
+}
+
+# C4 · C6. Azure 복제 지연
+reverse_status() {
+  step "Azure 역방향 복제 상태"
+  az_replica_status
+  step "RDS binlog 위치"
+  rds -e 'SHOW BINARY LOG STATUS'
+}
+
+# 두 DB 에서 같은 쿼리를 돌려 결과를 비교한다
+compare() {
+  local title=$1 q=$2 a r
+  a=$(az -e "$q"); r=$(rds -e "$q")
+  if [ "$a" = "$r" ]; then echo "일치: $title"; return 0; fi
+  echo "불일치: $title"; diff <(echo "$r") <(echo "$a") | sed 's/^</  RDS  /; s/^>/  Azure/' | head -40
+  return 1
+}
+
+# C6. 정합성 검증 (세션 테이블 제외). 하나라도 다르면 실패로 끝난다
+verify() {
+  local bad=0 db t tables a r
+  step "C6. Azure 복제 지연"
+  az_replica_status
+  for db in $DATABASES; do
+    tables=$(rds -e "SELECT table_name FROM information_schema.tables WHERE table_schema='$db' AND table_type='BASE TABLE' AND table_name NOT IN ($SESSION_TABLES) ORDER BY 1")
+    step "C6. $db 테이블 목록"
+    compare "$db 테이블 목록" "SELECT table_name FROM information_schema.tables WHERE table_schema='$db' AND table_type='BASE TABLE' AND table_name NOT IN ($SESSION_TABLES) ORDER BY 1" || bad=1
+    step "C6. $db 행 수 · 체크섬"
+    for t in $tables; do
+      compare "$db.$t 행 수" "SELECT COUNT(*) FROM \`$db\`.\`$t\`" || bad=1
+      a=$(az -e "CHECKSUM TABLE \`$db\`.\`$t\`" | awk '{print $2}')
+      r=$(rds -e "CHECKSUM TABLE \`$db\`.\`$t\`" | awk '{print $2}')
+      if [ "$a" = "$r" ]; then echo "일치: $db.$t 체크섬"; else echo "불일치: $db.$t 체크섬 RDS=$r Azure=$a"; bad=1; fi
+    done
+    step "C6. $db AUTO_INCREMENT (Azure 가 RDS 보다 작으면 안 된다)"
+    while read -r t r; do
+      [ "$r" = NULL ] && continue
+      a=$(az -e "SELECT IFNULL(auto_increment, 0) FROM information_schema.tables WHERE table_schema='$db' AND table_name='$t'")
+      if [ "${a:-0}" -ge "$r" ]; then echo "통과: $db.$t Azure=$a RDS=$r"; else echo "실패: $db.$t Azure=$a < RDS=$r"; bad=1; fi
+    done < <(rds -e "SELECT table_name, IFNULL(auto_increment, 'NULL') FROM information_schema.tables WHERE table_schema='$db' AND table_type='BASE TABLE' AND table_name NOT IN ($SESSION_TABLES)")
+  done
+  [ "$bad" = 0 ] || { echo "정합성 검증 실패: C7 로 가지 않는다 (런북 롤백 기준)"; exit 1; }
+  echo "정합성 검증 통과"
+}
+
+# C7. run.sh 가 RDS read_only=1 로 바꾼 뒤 돈다 (EKS 앱은 이미 0)
+cutover() {
+  local final s file pos ok="" stop remove p1
+  step "C7. RDS 남은 앱 세션 종료"
+  rds -e "SELECT CONCAT(@@read_only)" | grep -qx 1 || { echo "RDS read_only 가 1 이 아니다. 멈춘다"; exit 1; }
+  for id in $(rds -e "SELECT id FROM information_schema.processlist WHERE user IN ('$RDS_APP_DB')"); do
+    echo "kill $id"; rds -e "CALL mysql.rds_kill($id)" || true
+  done
+
+  step "C7. RDS 최종 위치"
+  final=$(rds -e 'SHOW BINARY LOG STATUS' | { read -r f p _ && echo "$f:$p"; })
+  echo "RDS 최종 위치 = $final"
+  drval rds_final "$final"
+
+  step "C7. Azure 가 최종 위치까지 받았는지 (최대 5분)"
+  for _ in $(seq 1 60); do
+    s=$(mysql --defaults-extra-file=/tmp/az.cnf -e 'SHOW REPLICA STATUS\G')
+    file=""; pos=""
+    [[ $s =~ Relay_Source_Log_File:\ ([^[:space:]]+) ]] && file=${BASH_REMATCH[1]}
+    [[ $s =~ Exec_Source_Log_Pos:\ ([0-9]+) ]] && pos=${BASH_REMATCH[1]}
+    if [ "$file:$pos" = "$final" ]; then ok=1; break; fi
+    sleep 5
+  done
+  az_replica_status
+  [ -n "$ok" ] || { echo "Azure 적용 위치($file:$pos)가 RDS 최종 위치($final)와 다르다. 역복제를 끊지 않는다"; exit 1; }
+
+  step "C7. 역방향 복제 종료, P1 (Azure binlog 위치, RDS 가 여기서부터 다시 따라간다)"
+  stop=$(az_proc az_replication_stop az_replication_stop)
+  remove=$(az_proc az_replication_remove_master az_replication_remove_source)
+  az -e "CALL $stop"
+  az -e "CALL $remove"
+  p1=$(az -e 'SHOW BINARY LOG STATUS' | { read -r f p _ && echo "$f:$p"; })
+  echo "P1 = $p1"
+  drval p1 "$p1"
+}
+
+# D. RDS 가 P1 부터 Azure 를 다시 따라간다 (run.sh 가 이 동안만 read_only 를 끈다)
+rearm() {
+  local file=${P1%%:*} pos=${P1##*:}
+  [ -n "${P1:-}" ] && [ "$file" != "$P1" ] || { echo "P1 이 없다 (cutover 를 먼저 돌린다)"; exit 1; }
+  if [ -n "$(rds -e 'SHOW REPLICA STATUS')" ]; then
+    echo "RDS 에 복제가 이미 걸려 있다"; replica_status; exit 1
+  fi
+  step "D. RDS 정방향 복제 ($file $pos)"
+  start_replication "$file" "$pos"
+  wait_replication
+  step "D. binlog 보관 시간 원복 (기본값)"
+  rds -e "CALL mysql.rds_set_configuration('binlog retention hours', NULL)"
+  step "D. 확인"
+  check_row
+}
+
 case "$MODE" in
   connect)  connect ;;
   repoint)  repoint ;;
   status)   status ;;
   reset)    reset ;;
   exporter) exporter ;;
-  *) echo "MODE 는 connect | repoint | status | reset | exporter"; exit 1 ;;
+  promote)        promote ;;
+  promote-post)   promote_post ;;
+  reverse-start)  reverse_start ;;
+  reverse-status) reverse_status ;;
+  verify)         verify ;;
+  cutover)        cutover ;;
+  rearm)          rearm ;;
+  *) echo "MODE 는 connect | repoint | status | reset | exporter | promote | reverse-start | reverse-status | verify | cutover | rearm"; exit 1 ;;
 esac

@@ -39,6 +39,21 @@ resource "aws_vpc_security_group_ingress_rule" "rds_client" {
   }
 }
 
+# 복귀(Failback) 때 Azure MySQL 이 RDS 에 접속해 binlog 를 가져온다 (VPN 경로, 역방향 복제)
+#   접속에는 RDS 복제 계정(Azure MySQL 서브넷에서만)이 필요하고, 그 계정은 복귀를 시작할 때 만든다
+resource "aws_vpc_security_group_ingress_rule" "rds_reverse_replication" {
+  security_group_id = aws_security_group.rds.id
+  description       = "Reverse binlog replication to Azure MySQL (failback)"
+  cidr_ipv4         = local.rds.replication_source_cidr
+  ip_protocol       = "tcp"
+  from_port         = local.rds.port
+  to_port           = local.rds.port
+
+  tags = {
+    Name = "${local.namespace}-sgr-rds-azure-mysql-reverse"
+  }
+}
+
 # RDS 가 Azure MySQL 에 접속해 binlog 를 가져온다 (VPN 경로)
 resource "aws_vpc_security_group_egress_rule" "rds_replication" {
   security_group_id = aws_security_group.rds.id
