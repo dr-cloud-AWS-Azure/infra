@@ -22,7 +22,7 @@ resource "aws_security_group" "jump" {
   }
 }
 
-# SSM · 패키지 저장소
+# SSM 에이전트. DNS 는 VPC 기본 리졸버라 보안 그룹 규칙이 필요 없다
 resource "aws_vpc_security_group_egress_rule" "jump_https" {
   security_group_id = aws_security_group.jump.id
   description       = "HTTPS to SSM endpoints"
@@ -44,6 +44,21 @@ resource "aws_vpc_security_group_egress_rule" "jump_grafana" {
   ip_protocol = "tcp"
   from_port   = each.value.port
   to_port     = each.value.port
+}
+
+# EKS 노드(Auto Mode 는 클러스터 보안 그룹만 쓴다)가 점프 서버에서 오는 Grafana NodePort 를 받는다
+resource "aws_vpc_security_group_ingress_rule" "eks_grafana_from_jump" {
+  security_group_id = aws_eks_cluster.this.vpc_config[0].cluster_security_group_id
+  description       = "Grafana NodePort from jump host"
+
+  referenced_security_group_id = aws_security_group.jump.id
+  ip_protocol                  = "tcp"
+  from_port                    = local.jump.grafana_targets["eks"].port
+  to_port                      = local.jump.grafana_targets["eks"].port
+
+  tags = {
+    Name = "${local.namespace}-sgr-eks-grafana-jump"
+  }
 }
 
 resource "aws_iam_role" "jump" {

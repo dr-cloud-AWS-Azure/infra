@@ -108,12 +108,12 @@ locals {
     volume_size   = 8 # GB
     ami_parameter = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64"
 
-    # 점프 서버가 나갈 수 있는 Grafana 대역 · 포트
+    # 점프 서버가 나갈 수 있는 Grafana 주소 · 포트 (k8s 레포 관측성 값과 맞춘다)
+    #   eks  : Grafana NodePort. 노드 IP 가 바뀌므로 VPC 대역으로 연다 (노드는 클러스터 보안 그룹이 받는다)
+    #   azure: AKS Grafana 내부 로드밸런서 고정 IP (aks-user 서브넷, VPN 경유)
     grafana_targets = {
-      eks-http   = { cidr = var.jump_target_cidrs["eks"], port = 80 }
-      eks-3000   = { cidr = var.jump_target_cidrs["eks"], port = 3000 }
-      azure-http = { cidr = var.jump_target_cidrs["azure"], port = 80 }
-      azure-3000 = { cidr = var.jump_target_cidrs["azure"], port = 3000 }
+      eks   = { cidr = var.jump_target_cidrs["eks"], port = 30300 }
+      azure = { cidr = "172.20.2.200/32", port = 80 }
     }
   }
 
