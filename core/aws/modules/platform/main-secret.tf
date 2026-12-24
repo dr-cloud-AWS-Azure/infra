@@ -66,3 +66,34 @@ resource "aws_secretsmanager_secret_version" "repl" {
   })
   secret_string_wo_version = local.repl_secret.password_version
 }
+
+#
+# RDS 복제 감시 계정 비밀번호 (External Secrets 와 DB 작업 실행기가 읽는다)
+#
+ephemeral "random_password" "exporter" {
+  length  = 32
+  special = false
+
+  min_upper   = 1
+  min_lower   = 1
+  min_numeric = 1
+}
+
+resource "aws_secretsmanager_secret" "exporter" {
+  name        = local.exporter_secret.name
+  description = "mysqld_exporter account on RDS (replication monitoring). Read by External Secrets"
+
+  recovery_window_in_days = 7
+}
+
+resource "aws_secretsmanager_secret_version" "exporter" {
+  secret_id = aws_secretsmanager_secret.exporter.id
+
+  secret_string_wo = jsonencode({
+    host     = aws_db_instance.this.address
+    port     = aws_db_instance.this.port
+    username = local.exporter_secret.username
+    password = ephemeral.random_password.exporter.result
+  })
+  secret_string_wo_version = local.exporter_secret.password_version
+}

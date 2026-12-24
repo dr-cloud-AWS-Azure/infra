@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # replication.sh 를 VPC 안 CodeBuild(DB 작업 실행기)에서 한 번 실행한다
 #   GitHub Actions 러너는 비공개 RDS · Azure MySQL 에 닿지 않으므로 CodeBuild 를 거친다
-#   사용: MODE=status|connect|reset bash bootstrap-DB/scripts/run.sh
+#   사용: MODE=status|connect|repoint|reset|exporter bash bootstrap-DB/scripts/run.sh
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -11,6 +11,13 @@ MODE=${MODE:-status}
 AZ_HOST=${AZ_HOST:-$NAMESPACE-mysql-main.mysql.database.azure.com}
 
 script_b64=$(base64 -w0 replication.sh)
+
+# exporter 모드만 감시 계정 비밀번호를 받는다 (그 비밀은 core/aws 배포 뒤에 생긴다)
+extra_secrets=""
+if [ "$MODE" = exporter ]; then
+  extra_secrets="    EXPORTER_USER: \"$NAMESPACE/k8s/mysql-exporter-rds:username\"
+    EXPORTER_PASSWORD: \"$NAMESPACE/k8s/mysql-exporter-rds:password\""
+fi
 
 # 비밀번호는 CodeBuild 가 Secrets Manager 에서 읽어 환경 변수로 넣는다 (로그에는 가려진다)
 #   azure-* : core/azure 가 Key Vault 와 같이 쓰는 사본 / mysql-repl : core/aws / k8s/* : 앱 접속 정보
@@ -26,6 +33,7 @@ env:
     REPL_USER: "$NAMESPACE/ops/mysql-repl:username"
     REPL_PASSWORD: "$NAMESPACE/ops/mysql-repl:password"
     RDS_APP_PASSWORD: "$NAMESPACE/k8s/petclinic-db-prod:password"
+$extra_secrets
 phases:
   build:
     commands:
@@ -33,6 +41,25 @@ phases:
       - bash /tmp/replication.sh "\$MODE"
 SPEC
 )
+
+# RDS 는 평상시 read_only 다 (core/aws 파라미터 그룹). 계정을 만드는 동안만 끄고, 끝나면(실패해도) 다시 켠다
+#   파라미터 값을 1 로 되돌리므로 Terraform 과 어긋나지 않는다
+RDS_ID=${RDS_ID:-$NAMESPACE-rds-main}
+PARAM_GROUP=${PARAM_GROUP:-$NAMESPACE-dbparam-main}
+set_read_only() {
+  aws rds modify-db-parameter-group --db-parameter-group-name "$PARAM_GROUP" \
+    --parameters "ParameterName=read_only,ParameterValue=$1,ApplyMethod=immediate" > /dev/null
+  for _ in $(seq 1 30); do
+    [ "$(aws rds describe-db-instances --db-instance-identifier "$RDS_ID" \
+      --query 'DBInstances[0].DBParameterGroups[0].ParameterApplyStatus' --output text)" = in-sync ] && break
+    sleep 10
+  done
+  echo "RDS read_only=$1"
+}
+if [ "$MODE" = exporter ]; then
+  set_read_only 0
+  trap 'set_read_only 1' EXIT
+fi
 
 build_id=$(aws codebuild start-build --project-name "$PROJECT" \
   --buildspec-override "$buildspec" \

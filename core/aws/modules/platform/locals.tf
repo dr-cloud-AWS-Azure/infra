@@ -105,6 +105,17 @@ locals {
   }
 
   #
+  # RDS 복제 감시 계정 (mysqld_exporter, k8s 레포 관측성)
+  #   RDS 는 read_only 이고 복제 필터가 계정 문장을 넘기지 않아, bootstrap-DB 의 exporter 모드가 RDS 에 직접 만든다
+  #   비밀은 ${namespace}/k8s/ 아래라 External Secrets 가 읽는다. 비밀번호를 바꿀 때 1 올리고 exporter 모드를 다시 돌린다
+  #
+  exporter_secret = {
+    name             = "${local.namespace}/k8s/mysql-exporter-rds"
+    username         = "exporter"
+    password_version = 1
+  }
+
+  #
   # External Secrets (k8s 레포 addon)
   #   EKS Pod Identity: 이 서비스 계정의 파드가 아래 역할을 받아 Secrets Manager 를 읽는다
   #   읽을 수 있는 비밀은 ${namespace}/k8s/ 아래뿐이다

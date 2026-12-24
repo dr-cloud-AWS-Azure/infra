@@ -191,10 +191,26 @@ SQL
   check_row
 }
 
+# RDS 복제 감시 계정 (mysqld_exporter). 복제 상태 · 성능 지표만 읽는다
+#   RDS 가 read_only 라 run.sh 가 이 모드 앞뒤로 read_only 를 잠깐 끄고 다시 켠다
+exporter() {
+  step "RDS 감시 계정 $EXPORTER_USER"
+  rds <<SQL
+CREATE USER IF NOT EXISTS '$EXPORTER_USER'@'%' IDENTIFIED BY '$EXPORTER_PASSWORD' WITH MAX_USER_CONNECTIONS 3;
+ALTER USER '$EXPORTER_USER'@'%' IDENTIFIED BY '$EXPORTER_PASSWORD' WITH MAX_USER_CONNECTIONS 3;
+GRANT PROCESS, REPLICATION CLIENT ON *.* TO '$EXPORTER_USER'@'%';
+GRANT SELECT ON performance_schema.* TO '$EXPORTER_USER'@'%';
+SQL
+  rds -e "SHOW GRANTS FOR '$EXPORTER_USER'@'%'"
+  step "RDS 복제 상태"
+  replica_status
+}
+
 case "$MODE" in
-  connect) connect ;;
-  repoint) repoint ;;
-  status)  status ;;
-  reset)   reset ;;
-  *) echo "MODE 는 connect | repoint | status | reset"; exit 1 ;;
+  connect)  connect ;;
+  repoint)  repoint ;;
+  status)   status ;;
+  reset)    reset ;;
+  exporter) exporter ;;
+  *) echo "MODE 는 connect | repoint | status | reset | exporter"; exit 1 ;;
 esac

@@ -33,6 +33,8 @@ output "db_ops" {
   value = {
     project     = aws_codebuild_project.db_ops.name
     repl_secret = aws_secretsmanager_secret.repl.name
+
+    exporter_secret = aws_secretsmanager_secret.exporter.name
   }
 }
 
