@@ -1,0 +1,296 @@
+name: dr failback
+
+# AWS(DR)에서 기존 Azure MySQL · AKS 로 되돌린다. 런북 C · D (DR 전환·복귀 런북) 를 단계(phase)별로 실행한다
+#   역복제 Catch-up 은 몇 시간 걸릴 수 있어 한 번에 돌리지 않고, 단계마다 따로 실행한다
+#
+#   prepare ─▶ status ─▶ read-only ─▶ verify ─▶ cutover ─▶ restore ─▶ standby ─▶ rearm
+#   C1~C3       C4        C5 (PR)      C6         C7 (승인·PR)  C8 (PR·승인)  C9 (PR)     D (승인)
+#
+# - status · verify 는 읽기만 한다. 여러 번 돌려도 된다
+# - prepare · cutover · rearm 은 environment `dr` 승인 뒤 DB 를 바꾼다
+# - 앱 설정(replicas · Gateway · READ_ONLY)은 k8s PR 로 바꾼다. 병합 = 운영 반영이라 사람이 병합한다
+# - 원칙: 쓰기 DB 를 둘로 만들지 않는다. 한쪽 read_only 를 먼저 걸고 다른 쪽을 연다
+on:
+  workflow_dispatch:
+    inputs:
+      phase:
+        description: "실행할 단계 (런북 C · D 순서)"
+        type: choice
+        options:
+          - prepare
+          - status
+          - read-only
+          - verify
+          - cutover
+          - restore
+          - standby
+          - rearm
+      drill:
+        description: "훈련이면 체크 (기록에 [훈련] 표시만 붙는다)"
+        type: boolean
+        default: true
+      confirm:
+        description: "status · verify 가 아니면 고른 phase 를 그대로 한 번 더 적는다"
+        type: string
+        default: ""
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: dr
+  cancel-in-progress: false
+
+env:
+  NAMESPACE: failover-dr
+  PHASE: ${{ inputs.phase }}
+  LABEL: ${{ inputs.drill && '[훈련] ' || '' }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Confirm
+        if: inputs.phase != 'status' && inputs.phase != 'verify'
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          [ "$CONFIRM" = "$PHASE" ] || { echo "::error::confirm 에 '$PHASE' 를 적어야 실행한다"; exit 1; }
+
+      - name: Record
+        run: |
+          {
+            echo "## ${LABEL}DR 복귀 (Failback): $PHASE"
+            echo
+            echo "| 단계 | 시각 (UTC) | 결과 |"
+            echo "|---|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # 승인 대기. DB 를 바꾸는 단계만 거친다
+  approve:
+    needs: check
+    if: contains(fromJSON('["prepare","cutover","rearm"]'), inputs.phase)
+    runs-on: ubuntu-latest
+    environment: dr
+    steps:
+      - run: echo "| 승인 ($PHASE) | $(date -u +%FT%TZ) | 승인됨 |" >> "$GITHUB_STEP_SUMMARY"
+
+  # ── DB 단계 ── bootstrap-DB 의 모드를 VPC 안 CodeBuild 에서 돌린다
+  #   prepare : C1 Azure MySQL 켜기(앱은 0 그대로) · 꼬리 데이터 확인, C2 RDS 스냅샷, C3 P0 부터 역복제 시작
+  #   status  : C4 역복제 지연 · 오류
+  #   verify  : C6 세션 테이블 외 행 수 · 체크섬 · AUTO_INCREMENT 비교
+  #   cutover : C7 RDS read_only=1 · 앱 세션 종료 · 최종 위치 일치 확인 · 역복제 종료 · P1 기록 (EKS 앱 0 은 먼저 PR 로)
+  #   rearm   : D  P1 부터 정방향 복제 (Azure → RDS), binlog 보관 시간 원복
+  db:
+    needs: [check, approve, cutover-check]
+    if: ${{ !failure() && !cancelled() && contains(fromJSON('["prepare","status","verify","cutover","rearm"]'), inputs.phase) }}
+    runs-on: ubuntu-latest
+    environment: apply
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Configure AWS Credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      # C1. Azure MySQL 이 펜싱(B2)으로 멈춰 있으면 켠다. AKS 앱은 k8s 에서 0 이라 쓰지 않는다
+      - name: Azure Login (OIDC)
+        if: inputs.phase == 'prepare'
+        uses: azure/login@v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Start Azure MySQL
+        if: inputs.phase == 'prepare'
+        env:
+          RG: ${{ vars.AKS_RESOURCE_GROUP }}
+        run: |
+          state=$(az mysql flexible-server show -g "$RG" -n "$NAMESPACE-mysql-main" --query state -o tsv)
+          echo "Azure MySQL: $state"
+          [ "$state" = Ready ] || az mysql flexible-server start -g "$RG" -n "$NAMESPACE-mysql-main"
+          echo "| C1 Azure MySQL 켜기 | $(date -u +%FT%TZ) | Ready |" >> "$GITHUB_STEP_SUMMARY"
+
+      # C2. 롤백 기준선
+      - name: RDS Snapshot
+        if: inputs.phase == 'prepare'
+        run: |
+          id="$NAMESPACE-failback-$(date -u +%Y%m%d%H%M)"
+          aws rds create-db-snapshot --db-instance-identifier "$NAMESPACE-rds-main" --db-snapshot-identifier "$id" > /dev/null
+          aws rds wait db-snapshot-available --db-snapshot-identifier "$id"
+          echo "| C2 RDS 스냅샷 | $(date -u +%FT%TZ) | $id |" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Run
+        env:
+          MODE: ${{ inputs.phase == 'prepare' && 'reverse-start' || inputs.phase == 'status' && 'reverse-status' || inputs.phase }}
+        run: |
+          start=$(date -u +%FT%TZ)
+          bash bootstrap-DB/scripts/run.sh
+          echo "| DB $MODE | $start | 완료 |" >> "$GITHUB_STEP_SUMMARY"
+
+  # ── k8s PR 단계 ── 병합은 사람이 한다
+  #   read-only : C5 aws-prod was.config.READ_ONLY "true" (DB 수정 기능 막기, 세션 쓰기는 계속)
+  #   cutover   : C7 앞 aws-prod 앱 0 (세션 쓰기까지 멈춘다). PR 병합 → 파드 0 확인 뒤 db 가 돈다
+  #   restore   : C8 azure-prod 앱 replicas 를 기본값으로 (B5 에서 넣은 0 을 지운다)
+  #   standby   : C9 aws-prod gateway 끄기(ALB 삭제) · READ_ONLY 지우기
+  k8s-pr:
+    needs: check
+    if: contains(fromJSON('["read-only","restore","standby"]'), inputs.phase)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Create App Token
+        id: token
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ vars.K8S_BOT_APP_ID }}
+          private-key: ${{ secrets.K8S_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: k8s
+
+      - name: Checkout k8s
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ github.repository_owner }}/k8s
+          ref: main
+          path: k8s
+          token: ${{ steps.token.outputs.token }}
+
+      - name: Open PR
+        id: pr
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          K8S_DIR: k8s
+          BRANCH: dr/failback-${{ inputs.phase }}-${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          aws=apps/petclinic/values-aws-prod.yaml
+          azure=apps/petclinic/values-azure-prod.yaml
+          case "$PHASE" in
+            read-only)
+              export TITLE="${LABEL}dr: AWS 읽기 전용 모드 켜기 (복귀 C5)"
+              set -- "$aws=.was.config.READ_ONLY = \"true\"" ;;
+            restore)
+              export TITLE="${LABEL}dr: Azure 앱 다시 켜기 (복귀 C8)"
+              set -- "$azure=del(.web.replicas) | del(.was.replicas)" ;;
+            standby)
+              export TITLE="${LABEL}dr: AWS 대기 상태로 (Gateway 끄기 · 읽기 전용 해제, 복귀 C9)"
+              set -- "$aws=.gateway.enabled = false | .web.replicas = 0 | .was.replicas = 0 | del(.was.config.READ_ONLY)" ;;
+          esac
+          export BODY="DR 복귀 런북 단계 $PHASE. [dr failback 실행]($RUN_URL)
+
+          병합하면 Argo CD 가 반영한다."
+          bash dr/scripts/k8s-pr.sh "$@"
+
+      - name: Record
+        env:
+          URL: ${{ steps.pr.outputs.url }}
+        run: echo "| k8s PR ($PHASE, 병합 승인 필요) | $(date -u +%FT%TZ) | ${URL:-바뀐 것 없음} |" >> "$GITHUB_STEP_SUMMARY"
+
+  # C7 컷오버 앞부분: EKS 앱을 0 으로 내리는 PR 을 연다. 승인(approve) 전에 병합해 두면 db 단계가 이어서 돈다
+  cutover-pr:
+    needs: check
+    if: inputs.phase == 'cutover'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Create App Token
+        id: token
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ vars.K8S_BOT_APP_ID }}
+          private-key: ${{ secrets.K8S_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: k8s
+
+      - name: Checkout k8s
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ github.repository_owner }}/k8s
+          ref: main
+          path: k8s
+          token: ${{ steps.token.outputs.token }}
+
+      - name: Open PR
+        id: pr
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          K8S_DIR: k8s
+          BRANCH: dr/failback-cutover-${{ github.run_id }}
+          TITLE: "${{ env.LABEL }}dr: AWS 앱 내리기 (복귀 C7, 다운타임 시작)"
+          BODY: |
+            DR 복귀 런북 C7. [dr failback 실행](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
+
+            병합하면 EKS 앱이 0 이 된다 (다운타임 시작). 병합 뒤 실행 화면에서 승인하면 RDS read_only=1 과 역복제 종료가 이어진다.
+        run: bash dr/scripts/k8s-pr.sh "apps/petclinic/values-aws-prod.yaml=.web.replicas = 0 | .was.replicas = 0"
+
+      - name: Record
+        env:
+          URL: ${{ steps.pr.outputs.url }}
+        run: |
+          echo "| C7 다운타임 시작 (AWS 앱 0 PR) | $(date -u +%FT%TZ) | ${URL:-이미 0} |" >> "$GITHUB_STEP_SUMMARY"
+          [ -n "$URL" ] && echo "::notice::PR 을 병합한 뒤 승인한다: $URL" || true
+
+  # C7: 승인 뒤 EKS 앱이 정말 0 인지 확인하고 나서 db(cutover)가 돈다
+  cutover-check:
+    needs: [cutover-pr, approve]
+    if: inputs.phase == 'cutover'
+    runs-on: ubuntu-latest
+    environment: apply
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Configure AWS Credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Wait for EKS App 0
+        run: |
+          bash dr/scripts/eks.sh '
+            for i in $(seq 1 60); do
+              n=$(kubectl -n prod get pods -l "tier in (web,was)" --no-headers 2>/dev/null | wc -l)
+              [ "$n" = 0 ] && { echo "EKS 앱 파드 0"; exit 0; }
+              sleep 10
+            done
+            kubectl -n prod get pods; echo "앱 파드가 남아 있다. k8s PR 이 병합됐는지 본다"; exit 1
+          '
+
+  # C8: Azure 앱이 뜨고 읽기 전용이 아닌지 본다 (restore PR 병합 뒤 다시 실행: phase=restore 는 PR 만 연다)
+  aks-smoke:
+    needs: check
+    if: inputs.phase == 'restore'
+    runs-on: ubuntu-latest
+    environment: dr
+    steps:
+      - name: Azure Login (OIDC)
+        uses: azure/login@v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Smoke Test
+        env:
+          AKS: ${{ vars.AKS_CLUSTER_NAME }}
+          RG: ${{ vars.AKS_RESOURCE_GROUP }}
+        run: |
+          out=$(az aks command invoke -n "$AKS" -g "$RG" --command '
+            kubectl -n prod-petclinic rollout status deploy/web --timeout=10m
+            kubectl -n prod-petclinic rollout status deploy/was --timeout=10m
+            kubectl get --raw /api/v1/namespaces/prod-petclinic/services/was:80/proxy/api/status' -o tsv --query logs)
+          echo "$out"
+          [[ $out == *'"readOnly":false'* ]] || { echo "::error::Azure 앱이 준비되지 않았다"; exit 1; }
+          echo "| C8 Azure 스모크 | $(date -u +%FT%TZ) | readOnly false |" >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice::DNS 를 AGC 로 되돌린다 (도메인 정해지면 자동화). CRUD 1건 · 기존 로그인 유지를 직접 확인한다"
