@@ -7,7 +7,7 @@ SQL 을 실행하는 단계라 Terraform 리소스로 만들지 않고, CI(infra
 
 | 무엇 | 어디 |
 | --- | --- |
-| 스크립트 (connect · status · reset) | `scripts/replication.sh` |
+| 스크립트 (connect · repoint · status · reset · exporter) | `scripts/replication.sh` |
 | CodeBuild 실행 · 로그 출력 | `scripts/run.sh` |
 | 수동 실행 워크플로 | `.github/workflows/db.replication.yml` |
 | 실행기 CodeBuild `failover-dr-cb-db-ops`, 복제 계정 비밀번호 `failover-dr/ops/mysql-repl` | core/aws (Terraform) |
@@ -42,3 +42,13 @@ Azure 쪽 계정은 그대로 둔다.
 
 평상시 RDS 는 파라미터 그룹에서 `read_only = 1` 이다 (core/aws). 복제 스레드는 영향을 받지 않고, `status` · `repoint` 도 그대로 돈다.
 `connect` · `reset` 은 RDS 에 데이터베이스 · 계정을 만들거나 지우므로, 다시 실행하려면 먼저 core/aws 에서 read_only 를 0 으로 바꿔 배포한다.
+
+## exporter (RDS 복제 감시 계정)
+
+관측성(mysqld_exporter)이 RDS 복제 지연을 읽는 계정 `exporter` 를 RDS 에 만든다.
+권한은 `PROCESS`, `REPLICATION CLIENT`, `performance_schema` 읽기뿐이고, 동시 접속은 3개로 묶는다.
+
+- Azure 에서 만들어 복제로 넘길 수 없다. 복제 필터(`replicate-wild-do-table = petclinic.%,petclinic_dev.%`)에 mysql 데이터베이스가 없어 계정 문장은 RDS 로 넘어가지 않는다
+- 비밀번호는 core/aws 가 만든다 (Secrets Manager `failover-dr/k8s/mysql-exporter-rds`, External Secrets 가 읽는다)
+- `run.sh` 가 빌드 앞뒤로 RDS read_only 를 0 → 1 로 바꾼다. 그동안(1~2분) 복제는 계속 들어오고, 앱은 아직 RDS 에 쓰지 않는다
+- 비밀번호를 바꾸면(core/aws `exporter_secret.password_version`) 이 모드를 다시 돌린다

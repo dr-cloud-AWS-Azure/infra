@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "status: 상태 / connect: 복제 걸기 / repoint: 원본 주소만 다시 걸기 / reset: RDS 복제 끊고 데이터 지우기"
+        description: "status: 상태 / connect: 복제 걸기 / repoint: 원본 주소만 다시 걸기 / reset: RDS 복제 끊고 데이터 지우기 / exporter: RDS 복제 감시 계정 만들기"
         type: choice
         default: status
         options:
@@ -15,6 +15,7 @@ on:
           - connect
           - repoint
           - reset
+          - exporter
       confirm:
         description: "status 가 아니면 고른 mode 를 그대로 한 번 더 적는다"
         type: string
