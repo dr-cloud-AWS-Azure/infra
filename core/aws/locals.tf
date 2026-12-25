@@ -32,6 +32,8 @@ locals {
     # core/azure network 모듈의 MySQL 서브넷 대역
     azure = {
       mysql_cidr = "172.20.4.0/24"
+      # core/azure network 모듈의 VNet 전체 대역 (점프 서버가 AKS Grafana 에 닿는다)
+      vnet_cidr = "172.20.0.0/16"
     }
   }
 }

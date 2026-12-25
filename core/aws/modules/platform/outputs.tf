@@ -47,3 +47,10 @@ output "external_secrets" {
     secrets         = { for k, s in aws_secretsmanager_secret.app : k => s.name }
   }
 }
+
+output "jump" {
+  value = {
+    instance_id = aws_instance.jump.id
+    private_ip  = aws_instance.jump.private_ip
+  }
+}

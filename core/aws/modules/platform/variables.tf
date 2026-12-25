@@ -42,3 +42,11 @@ variable "rds_client_cidrs" {
 variable "rds_replication_source_cidr" {
   type = string
 }
+
+#
+# jump variables
+#
+# 점프 서버가 Grafana 에 닿을 대역 (eks: EKS VPC, azure: Azure VNet, VPN 경유)
+variable "jump_target_cidrs" {
+  type = map(string)
+}
