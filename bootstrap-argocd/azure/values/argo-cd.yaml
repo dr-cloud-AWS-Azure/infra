@@ -14,45 +14,52 @@ notifications:
 
 # 자원 요청 · 제한
 #   AKS Automatic 은 requests 가 없는 컨테이너에 cpu 500m · memory 2Gi 를 자동으로 넣는다
-#   그대로면 Argo CD 5개가 2.5코어 · 10Gi 를 잡아 노드가 하나 더 뜬다. 실제 사용량에 여유를 두고 명시한다
+#   그대로면 Argo CD 5개가 2.5코어 · 10Gi 를 잡아 노드가 하나 더 뜬다. 최근 1일 최대 사용량에 여유를 두고 명시한다
+#   AKS 배포 보호 장치가 requests 를 최소 cpu 100m · memory 100Mi 로 올리므로 그 이상으로 둔다 (Git 과 어긋나지 않게)
 #   CPU 는 limit 을 걸지 않는다 (동기화 순간에 느려지지 않게). 메모리 limit 은 OOM 범위를 컨테이너로 한정한다
+#   괄호 안은 최근 1일 최대 (Prometheus, CPU rate 5m · 메모리 working set)
+
+# (111m · 531Mi)
 controller:
   resources:
     requests:
-      cpu: 100m
-      memory: 512Mi
+      cpu: 150m
+      memory: 768Mi
     limits:
       memory: 1Gi
 
-# helm · kustomize 렌더링 때 잠깐 메모리를 많이 쓴다
+# (18m · 83Mi) helm · kustomize 렌더링 때 잠깐 메모리를 많이 쓴다
 repoServer:
   resources:
     requests:
-      cpu: 50m
+      cpu: 100m
       memory: 256Mi
     limits:
       memory: 1Gi
 
+# (1m · 29Mi)
 server:
   resources:
     requests:
-      cpu: 50m
+      cpu: 100m
       memory: 128Mi
     limits:
       memory: 256Mi
 
+# (1m · 14Mi)
 redis:
   resources:
     requests:
-      cpu: 50m
-      memory: 64Mi
+      cpu: 100m
+      memory: 100Mi
     limits:
       memory: 128Mi
 
+# (2m · 39Mi)
 applicationSet:
   resources:
     requests:
-      cpu: 50m
-      memory: 64Mi
+      cpu: 100m
+      memory: 100Mi
     limits:
       memory: 256Mi
