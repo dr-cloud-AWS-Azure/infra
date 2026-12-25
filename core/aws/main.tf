@@ -26,4 +26,9 @@ module "platform" {
   }
 
   rds_replication_source_cidr = local.infra.azure.mysql_cidr
+
+  jump_target_cidrs = {
+    eks   = module.network.vpc.cidr_block
+    azure = local.infra.azure.vnet_cidr
+  }
 }
