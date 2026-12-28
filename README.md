@@ -28,6 +28,7 @@ infra/
 ├── bootstrap-argocd/
 │   ├── azure/                     ④ AKS 에 Argo CD(Helm 차트) + root Application (site: azure)
 │   └── aws/                       ④ EKS 에 Argo CD(Helm 차트) + root Application (site: aws)
+├── power/                         작업하지 않을 때 리소스를 끄고 켜는 스크립트 (power 워크플로, power/README.md)
 ├── tools/fmt.sh                   전체 terraform fmt
 └── .tflint.hcl                    공용 TFLint 설정 (terraform · aws · azurerm)
 ```

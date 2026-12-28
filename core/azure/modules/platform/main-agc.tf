@@ -11,7 +11,10 @@ resource "azurerm_application_load_balancer" "this" {
 }
 
 # AGC 가 트래픽을 보낼 VNet (위임한 서브넷)
+#   AGC 요금의 대부분이 이 연결이라 쉬는 동안(paused)에는 지운다. Frontend 를 남기므로 접속 주소는 바뀌지 않는다
 resource "azurerm_application_load_balancer_subnet_association" "this" {
+  count = var.paused ? 0 : 1
+
   name                         = "${local.namespace}-agc-assoc-${local.agc.name}"
   application_load_balancer_id = azurerm_application_load_balancer.this.id
   subnet_id                    = local.agc.subnet_id

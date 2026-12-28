@@ -82,9 +82,13 @@ resource "aws_subnet" "private_0" {
 resource "aws_route_table" "private_0" {
   vpc_id = aws_vpc.this.id
 
-  route {
-    cidr_block     = "0.0.0.0/0"
-    nat_gateway_id = aws_nat_gateway.this.id
+  dynamic "route" {
+    for_each = aws_nat_gateway.this
+
+    content {
+      cidr_block     = "0.0.0.0/0"
+      nat_gateway_id = route.value.id
+    }
   }
 
   tags = {
@@ -115,9 +119,13 @@ resource "aws_subnet" "private_1" {
 resource "aws_route_table" "private_1" {
   vpc_id = aws_vpc.this.id
 
-  route {
-    cidr_block     = "0.0.0.0/0"
-    nat_gateway_id = aws_nat_gateway.this.id
+  dynamic "route" {
+    for_each = aws_nat_gateway.this
+
+    content {
+      cidr_block     = "0.0.0.0/0"
+      nat_gateway_id = route.value.id
+    }
   }
 
   tags = {

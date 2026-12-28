@@ -35,6 +35,7 @@ module "platform" {
   }
 
   agc_subnet_id = module.network.subnet["appgw"].id
+  paused        = var.paused
 
   mysql_subnet_id = module.network.subnet["mysql"].id
   mysql_vnet_id   = module.network.vnet.id

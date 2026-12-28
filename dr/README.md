@@ -51,6 +51,7 @@ environment `dr` (승인자 goungbast251, main 만) 이 붙은 job 은 승인해
 
 ## 주의
 
+- 전환 훈련 전에 `power` 워크플로로 `on` 을 실행하고 복제가 정상인지 확인한다. 꺼진 상태에서는 전환할 수 없다
 - DR 중에는 infra main 병합을 멈춘다 (core/aws 가 SSM `state` 를 읽어 read_only 를 맞추지만, 다른 변경이 섞이지 않게)
 - 상태는 SSM Parameter Store `/failover-dr/dr/` 아래에 둔다
   - `fenced`: 전환 때 Azure 를 막았는지 (워크플로가 쓴다). `false` 면 Azure 가 살아날 때 두 DB 가 갈라질 수 있다 → `fence` 단계
