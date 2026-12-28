@@ -155,7 +155,7 @@ jobs:
         run: bash power/scripts/db.sh mysql stop
 
       - name: Notice
-        run: echo "::notice::RDS 는 7일, Azure MySQL 은 30일 뒤에 저절로 켜진다. 더 오래 쉬면 off 를 다시 실행한다"
+        run: echo "::notice::RDS 는 7일, Azure MySQL 은 30일 뒤에 저절로 켜진다. 더 오래 쉬면 off 를 다시 실행한다. 5일 넘게 꺼 두면 복제를 다시 걸어야 할 수 있다"
 
   #
   # 켜기

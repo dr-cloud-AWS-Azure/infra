@@ -48,8 +48,8 @@ locals {
 
     configurations = {
       # 기본값 0 은 쓰고 난 binlog 를 바로 지운다. VPN 이나 RDS 가 멈춰도 이어서 복제할 수 있게 보관한다
-      # 쉬는 동안 DB 를 멈춰 둘 수 있는 최대 기간(Azure MySQL 정지 30일)에 맞춘다
-      binlog_expire_logs_seconds = "2592000"
+      # 5일 보관한다. DB 를 5일 넘게 멈춰 두면 복제를 처음부터 다시 걸어야 할 수 있다 (power/README.md)
+      binlog_expire_logs_seconds = "432000"
     }
 
     # 서버 하나를 prod · dev 가 같이 쓰고 데이터베이스로 나눈다

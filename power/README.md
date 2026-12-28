@@ -17,6 +17,7 @@ AKS Automatic 은 정지(`az aks stop`)를 지원하지 않는다.
 ## 주의
 
 - RDS 는 7일, Azure MySQL 은 30일이 지나면 저절로 켜진다. 더 오래 쉬면 `off` 를 다시 실행한다
+- binlog 는 5일만 보관한다. 5일 넘게 꺼 두면 켤 때 밀린 복제 기록이 지워져 복제가 이어지지 않을 수 있다. 그때는 `db replication` 의 `reset` 후 `connect` 로 다시 건다
 - 꺼 둔 동안에는 infra main 에 병합하지 않는다. core/azure 는 Azure MySQL 이 켜져 있어야 plan · apply 되고, `long` 으로 지운 NAT · AGC 연결도 다시 만들어진다
 - DR 전환 중(SSM `/failover-dr/dr/state` 가 `aws-primary`)에는 실행되지 않는다
 - `on` 은 마지막에 Azure MySQL → RDS 복제를 확인한다. 실패하면 `db replication` 의 `repoint` 를 실행한다
