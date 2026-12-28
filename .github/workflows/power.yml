@@ -38,7 +38,6 @@ concurrency:
 env:
   NAMESPACE: failover-dr
   RESOURCE_GROUP: ${{ vars.AKS_RESOURCE_GROUP }}
-  CLUSTER: ${{ vars.AKS_CLUSTER_NAME }}
 
 jobs:
   check:
@@ -90,6 +89,8 @@ jobs:
 
       # 앱이 없어지면 앱 노드는 AKS · EKS 가 스스로 줄인다
       - name: Scale Apps
+        env:
+          CLUSTER: ${{ matrix.cluster == 'aks' && vars.AKS_CLUSTER_NAME || vars.EKS_CLUSTER_NAME }}
         run: |
           commands=$(bash power/scripts/apps.sh down)
           case "${{ matrix.cluster }}" in
@@ -274,6 +275,8 @@ jobs:
           aws-region: ${{ vars.AWS_REGION }}
 
       - name: Scale Apps
+        env:
+          CLUSTER: ${{ matrix.cluster == 'aks' && vars.AKS_CLUSTER_NAME || vars.EKS_CLUSTER_NAME }}
         run: |
           commands=$(bash power/scripts/apps.sh up)
           case "${{ matrix.cluster }}" in
