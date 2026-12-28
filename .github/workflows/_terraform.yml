@@ -7,6 +7,7 @@ name: terraform (reusable)
 #   - Azure: azurerm provider 를 쓰는 스택만 로그인한다 (core/aws 등 AWS 전용 스택은 Azure 장애 · 권한과 무관하게 돈다)
 #   - mode=plan  → environment `plan`  (읽기 전용 권한)
 #   - mode=apply → environment `apply` (main 브랜치만 배포 허용, 쓰기 권한)
+#   - mode=destroy → environment `apply`. 스택을 지운다. power.yml 이 core/vpn 을 끌 때만 쓴다
 #   environment 마다 같은 이름의 시크릿 AWS_ROLE_ARN · AZURE_CLIENT_ID 를 둔다
 #
 # state: 모든 스택이 S3 버킷 하나를 쓴다. 스택의 backend "s3" 블록에는 key 만 두고,
@@ -19,13 +20,17 @@ on:
         type: string
         required: true
       mode:
-        description: "plan | apply"
+        description: "plan | apply | destroy"
         type: string
         required: true
       cluster:
         description: "aks | eks — 이 클러스터가 있어야 실행하는 스택(bootstrap-argocd). 없으면 건너뛴다"
         type: string
         default: ""
+      paused:
+        description: "true 면 NAT · AGC 연결을 지운 상태로 맞춘다 (core/aws · core/azure 만. power.yml 이 쓴다)"
+        type: boolean
+        default: false
 
 permissions:
   id-token: write
@@ -37,6 +42,8 @@ env:
   TF_IN_AUTOMATION: "true"
   TF_INPUT: "false"
   WORKING_DIR: ${{ inputs.stack }}
+  # 변수가 없는 스택은 이 값을 무시한다
+  TF_VAR_paused: ${{ inputs.paused }}
   # azurerm provider 가 OIDC 토큰으로 로그인한다
   ARM_USE_OIDC: "true"
   ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
@@ -47,7 +54,7 @@ jobs:
     name: ${{ inputs.mode }} ${{ inputs.stack }}
     runs-on: ubuntu-latest
 
-    environment: ${{ inputs.mode == 'apply' && 'apply' || 'plan' }}
+    environment: ${{ inputs.mode == 'plan' && 'plan' || 'apply' }}
 
     # 같은 스택은 한 번에 하나만 실행한다 (plan 은 -lock=false 라 apply 를 막지 않는다)
     concurrency:
@@ -142,9 +149,10 @@ jobs:
         working-directory: ${{ env.WORKING_DIR }}
         env:
           LOCK_FLAG: ${{ inputs.mode == 'plan' && '-lock=false' || '' }}
+          DESTROY_FLAG: ${{ inputs.mode == 'destroy' && '-destroy' || '' }}
         run: |
           set +e
-          terraform plan -no-color -detailed-exitcode -out=tfplan $LOCK_FLAG > plan.log 2>&1
+          terraform plan -no-color -detailed-exitcode -out=tfplan $LOCK_FLAG $DESTROY_FLAG > plan.log 2>&1
           code=$?
           set -e
           cat plan.log
@@ -154,7 +162,7 @@ jobs:
 
       # 바뀐 것이 있을 때(exitcode 2)만 apply 한다
       - name: Terraform Apply
-        if: inputs.mode == 'apply' && steps.plan.outputs.exitcode == '2'
+        if: inputs.mode != 'plan' && steps.plan.outputs.exitcode == '2'
         working-directory: ${{ env.WORKING_DIR }}
         run: terraform apply -no-color tfplan
 

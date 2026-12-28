@@ -79,3 +79,8 @@ variable "mysql_vnet_id" {
 variable "key_vault_tenant_id" {
   type = string
 }
+
+# true 면 AGC 서브넷 연결을 만들지 않는다 (쉬는 동안 비용 절감)
+variable "paused" {
+  type = bool
+}

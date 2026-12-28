@@ -6,6 +6,8 @@
 module "network" {
   source    = "./modules/network"
   namespace = local.namespace
+
+  paused = var.paused
 }
 
 module "platform" {
